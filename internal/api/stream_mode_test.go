@@ -184,13 +184,14 @@ func TestMediaStorageCountsEachVolumeOnceAndSkipsTheOneThatHangs(t *testing.T) {
 		f.exec(`INSERT INTO library_paths (id, library_id, path, priority) VALUES ($1, $2, $3, $4)`, uuid.New(), library, folder, i)
 	}
 	replaceSeam(t, &healthProbeTimeout, 200*time.Millisecond)
-	release := make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	replaceSeam(t, &volumeUsage, func(path string) (diskspace.Usage, error) {
 		switch path {
 		case filepath.Join(root, "archive"):
 			return diskspace.Usage{Volume: "archive", Free: 30 * gib, Total: 100 * gib}, nil
 		case filepath.Join(root, "dead"):
+			close(entered)
 			<-release
 		}
 		return diskspace.Usage{Volume: "media", Free: 10 * gib, Total: 200 * gib}, nil
@@ -198,4 +199,6 @@ func TestMediaStorageCountsEachVolumeOnceAndSkipsTheOneThatHangs(t *testing.T) {
 	if free, total := f.server.mediaVolumeSpace(t.Context()); free != 40*gib || total != 300*gib {
 		t.Errorf("free %d of %d GiB, want 40 of 300", free/gib, total/gib)
 	}
+	// The hung probe has read the seam once it is inside, so the cleanup should restore it without a race
+	<-entered
 }
