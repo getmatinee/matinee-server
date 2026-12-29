@@ -1,0 +1,80 @@
+# Copyright (C) 2024-2026 Swissmakers GmbH
+# Author: Michael André Reber
+# License: AGPL-3.0-or-later
+# https://github.com/getmatinee/matinee
+
+# Server checks include both database backends and race detection
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Build and vet
+        run: go build ./... && go vet ./...
+      - name: gofmt
+        run: test -z "$(gofmt -l internal/ cmd/)"
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.13.2
+      - name: Check out the translations for the catalog
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: getmatinee/matinee-translations
+          ref: v2.3.0
+          path: .matinee-translations
+      - name: Check out the web repository for the shared comment checker
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: getmatinee/matinee-web
+          ref: v2.3.0
+          path: .matinee-web
+      - name: Tests
+        env:
+          MATINEE_TRANSLATIONS: ${{ github.workspace }}/.matinee-translations
+        run: go test -race ./...
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 24.21.0
+      - name: Comment checker
+        run: node .matinee-web/scripts/check-comments.mjs internal cmd
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: matinee-test
+          POSTGRES_DB: matinee_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d matinee_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MATINEE_TEST_DATABASE_URL: postgres://postgres:matinee-test@127.0.0.1:5432/matinee_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: PostgreSQL tests
+        run: go test -race ./...

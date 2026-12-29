@@ -1,0 +1,42 @@
+# Copyright (C) 2024-2026 Swissmakers GmbH
+# Author: Michael André Reber
+# License: AGPL-3.0-or-later
+# https://github.com/getmatinee/matinee
+#
+# Backend static analysis and database error checks
+
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - rowserrcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - govet
+    - staticcheck
+  settings:
+    staticcheck:
+      checks:
+        - all
+        # The ST naming and comment rules contradict the house style for doc comments
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # The reordered boolean reads worse than the intent it replaces, as in "not a digit"
+        - -QF1001
+        # Wants a for loop with an empty body and a side-effecting condition
+        - -QF1006
+  exclusions:
+    presets:
+      # Deferred Close on a read-only handle has no recovery path, which this preset covers
+      - std-error-handling
+
+# Report every finding instead of truncating repeated issues
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

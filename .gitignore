@@ -1,44 +1,17 @@
-# Environment files
-.env
-.env.local
-.env*.local
-
-# Go
+/server
+/matinee-server
+/matinee-dev.db*
+/dev-data/
 *.exe
-*.exe~
-*.dll
-*.so
-*.dylib
 *.test
 *.out
 go.work
-
-# Frontend
-node_modules/
-.next/
-out/
-dist/
-build/
-
-# IDE
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
 .idea/
 .vscode/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Logs
-*.log
-logs/
-
-# Media (don't commit actual media files)
-/media/*
-!/media/.gitkeep
-
-# Database
-*.db
-*.sqlite
