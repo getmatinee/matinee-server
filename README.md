@@ -36,7 +36,7 @@ podman build -t matinee-ffmpeg:local -f ../matinee-ffmpeg/Containerfile ../matin
 podman build -t matinee-backend --build-arg FFMPEG_IMAGE=localhost/matinee-ffmpeg:local .
 ```
 
-Each release is published as `docker.io/getmatinee/matinee-server` and `ghcr.io/getmatinee/matinee-server`, tagged with its version and `latest` and the Compose files pull that image unless `docker-compose.build.yml` builds this one from source. Deployment lives in [matinee-container](https://github.com/getmatinee/matinee-container), native packages in [matinee-rpm](https://github.com/getmatinee/matinee-rpm), [matinee-deb](https://github.com/getmatinee/matinee-deb) and [matinee-win](https://github.com/getmatinee/matinee-win).
+Each release is published as `docker.io/getmatinee/matinee-server` and `ghcr.io/getmatinee/matinee-server`, tagged with its version and `latest`. A merge to `main` publishes the tag `edge` for testing. The Compose files pull the release image unless `docker-compose.build.yml` builds this one from source. Deployment lives in [matinee-container](https://github.com/getmatinee/matinee-container), native packages in [matinee-rpm](https://github.com/getmatinee/matinee-rpm), [matinee-deb](https://github.com/getmatinee/matinee-deb) and [matinee-win](https://github.com/getmatinee/matinee-win).
 
 ## Development
 

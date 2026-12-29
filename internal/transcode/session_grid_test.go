@@ -215,6 +215,8 @@ func TestInputExhaustedRecognisesTheEmptyTail(t *testing.T) {
 
 func TestEncoderSwitchesAreRecordedOncePerSegment(t *testing.T) {
 	m := newTestManager(t)
+	// Hosts with four cores or fewer start at the fastest preset and have none left to switch to
+	m.SetSoftwarePreset(defaultSoftwarePreset)
 	sess := m.newTestSession(t, "switches", time.Now())
 	sess.SegmentCount = 700
 
