@@ -36,13 +36,13 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: getmatinee/matinee-translations
-          ref: v2.3.0
+          ref: ${{ (github.base_ref || github.ref_name) == 'dev' && 'dev' || 'v2.3.0' }}
           path: .matinee-translations
       - name: Check out the web repository for the shared comment checker
         uses: actions/checkout@v7.0.1
         with:
           repository: getmatinee/matinee-web
-          ref: v2.3.0
+          ref: ${{ (github.base_ref || github.ref_name) == 'dev' && 'dev' || 'v2.3.0' }}
           path: .matinee-web
       - name: Tests
         env:

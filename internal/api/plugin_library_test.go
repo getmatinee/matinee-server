@@ -25,6 +25,7 @@ import (
 	"github.com/getmatinee/matinee-server/internal/plugins"
 	"github.com/getmatinee/matinee-server/internal/remotemedia"
 	"github.com/getmatinee/matinee-server/internal/scanner"
+	"github.com/getmatinee/matinee-server/internal/transcode"
 	"github.com/google/uuid"
 )
 
@@ -142,6 +143,8 @@ func (f *pluginLibraryFixture) expect(status int, method, path, body, token stri
 
 func TestAVideoOfAnotherServerPlaysForUsersWithAccess(t *testing.T) {
 	f := newPluginLibraryFixture(t)
+	f.server.transcoder = transcode.NewManager(transcode.ManagerConfig{CacheDir: t.TempDir()})
+	t.Cleanup(func() { f.server.transcoder.Shutdown(context.Background()) })
 	request := fmt.Sprintf(`{"media_file_id":%q,"quality":"original","video_codecs":["h264"],"audio_codecs":["aac"],"containers":["mp4"]}`, f.file)
 	f.expect(http.StatusNotFound, http.MethodPost, "/api/stream/sessions", request, f.viewerToken)
 	f.exec(`INSERT INTO library_permissions (library_id, user_id) VALUES ($1, $2)`, f.library, f.viewer)

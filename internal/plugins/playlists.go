@@ -58,43 +58,13 @@ func (i *Instance) installPlaylistAPI(host *goja.Object) {
 		if err := db.QueryRow(`SELECT name FROM playlists WHERE id = $1`, playlistID).Scan(&name); err != nil {
 			return nil, fmt.Errorf("playlist not found")
 		}
-		tracks := []map[string]any{}
-		if rows, err := db.Query(`
-			SELECT pt.media_file_id, COALESCE(NULLIF(mf.title, ''), mf.file_path), m.title
-			FROM playlist_tracks pt
-			JOIN media_files mf ON mf.id = pt.media_file_id
-			JOIN media m ON m.id = mf.media_id
-			WHERE pt.playlist_id = $1 ORDER BY pt.position, pt.added_at
-		`, playlistID); err == nil {
-			for rows.Next() {
-				var fileID, title, album string
-				if err := rows.Scan(&fileID, &title, &album); err != nil {
-					i.manager.logDebug("plugins: skipped a row that failed to scan: %v", err)
-					continue
-				}
-				tracks = append(tracks, map[string]any{"media_file_id": fileID, "title": title, "album": album})
-			}
-			rows.Close()
-			_ = rows.Err()
+		tracks, err := i.playlistTracks(playlistID)
+		if err != nil {
+			return nil, err
 		}
-		ghosts := []map[string]any{}
-		if rows, err := db.Query(`
-			SELECT id, title, artist, album, source, external_id
-			FROM playlist_ghost_tracks WHERE playlist_id = $1 ORDER BY position, added_at
-		`, playlistID); err == nil {
-			for rows.Next() {
-				var id, title, artist, album, source, externalID string
-				if err := rows.Scan(&id, &title, &artist, &album, &source, &externalID); err != nil {
-					i.manager.logDebug("plugins: skipped a row that failed to scan: %v", err)
-					continue
-				}
-				ghosts = append(ghosts, map[string]any{
-					"id": id, "title": title, "artist": artist, "album": album,
-					"source": source, "external_id": externalID,
-				})
-			}
-			rows.Close()
-			_ = rows.Err()
+		ghosts, err := i.playlistGhosts(playlistID)
+		if err != nil {
+			return nil, err
 		}
 		return map[string]any{"id": playlistID, "name": name, "tracks": tracks, "ghost_tracks": ghosts}, nil
 	})
@@ -187,6 +157,54 @@ func (i *Instance) installPlaylistAPI(host *goja.Object) {
 	})
 
 	_ = host.Set("music", music)
+}
+
+func (i *Instance) playlistTracks(playlistID string) ([]map[string]any, error) {
+	rows, err := i.manager.deps.DB.Query(`
+		SELECT pt.media_file_id, COALESCE(NULLIF(mf.title, ''), mf.file_path), m.title
+		FROM playlist_tracks pt
+		JOIN media_files mf ON mf.id = pt.media_file_id
+		JOIN media m ON m.id = mf.media_id
+		WHERE pt.playlist_id = $1 ORDER BY pt.position, pt.added_at
+	`, playlistID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tracks := []map[string]any{}
+	for rows.Next() {
+		var fileID, title, album string
+		if err := rows.Scan(&fileID, &title, &album); err != nil {
+			return nil, err
+		}
+		tracks = append(tracks, map[string]any{"media_file_id": fileID, "title": title, "album": album})
+	}
+	return tracks, rows.Err()
+}
+
+// Plugins act on what is missing here, so a list that broke off must never pass for a complete one
+func (i *Instance) playlistGhosts(playlistID string) ([]map[string]any, error) {
+	rows, err := i.manager.deps.DB.Query(`
+		SELECT id, title, artist, album, source, external_id, COALESCE(duration_seconds, 0), COALESCE(isrc, '')
+		FROM playlist_ghost_tracks WHERE playlist_id = $1 ORDER BY position, added_at
+	`, playlistID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ghosts := []map[string]any{}
+	for rows.Next() {
+		var id, title, artist, album, source, externalID, isrc string
+		var seconds int
+		if err := rows.Scan(&id, &title, &artist, &album, &source, &externalID, &seconds, &isrc); err != nil {
+			return nil, err
+		}
+		ghosts = append(ghosts, map[string]any{
+			"id": id, "title": title, "artist": artist, "album": album,
+			"source": source, "external_id": externalID, "duration_ms": seconds * 1000, "isrc": isrc,
+		})
+	}
+	return ghosts, rows.Err()
 }
 
 // Returns "" when the search may see every library, which covers an admin and a caller that did not scope

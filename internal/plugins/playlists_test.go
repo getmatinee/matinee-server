@@ -10,6 +10,8 @@ package plugins
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -513,6 +515,28 @@ func (f *playlistFixture) ghostRows(t *testing.T, playlistID uuid.UUID) map[stri
 		t.Fatalf("read ghosts: %v", err)
 	}
 	return out
+}
+
+func TestAPluginReadsTheISRCAndLengthOfMissingTracks(t *testing.T) {
+	f := newPlaylistFixture(t)
+	playlistID := f.seedPlaylist(t)
+	dir := t.TempDir()
+	script := fmt.Sprintf(`
+		matinee.playlists.addGhostTrack(%[1]q, { title: 'Missing', artist: 'Band', album: 'Record', source: 's', external_id: '1', duration_ms: 181000, isrc: 'chabc2700001' })
+		matinee.playlists.addGhostTrack(%[1]q, { title: 'Bare', source: 's', external_id: '2', position: 1 })
+		var read = matinee.playlists.get(%[1]q).ghost_tracks.map(function (g) { return [g.title, g.isrc, g.duration_ms].join('|') }).join(' ')
+	`, playlistID)
+	if err := os.WriteFile(filepath.Join(dir, "main.js"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := newInstance(NewManager(Deps{DB: f.db, Dir: t.TempDir()}), dir, Manifest{ID: "reader", Name: "Reader", Version: "1.0.0", Main: "main.js", Scopes: []string{"playlists"}}, nil)
+	if err != nil {
+		t.Fatalf("plugin load failed: %v", err)
+	}
+	t.Cleanup(inst.close)
+	if got, want := inst.vm.Get("read").String(), "Missing|CHABC2700001|181000 Bare||0"; got != want {
+		t.Errorf("the plugin read %q, want %q", got, want)
+	}
 }
 
 func TestAGhostResyncKeepsItsID(t *testing.T) {

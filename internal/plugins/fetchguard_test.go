@@ -10,6 +10,7 @@ package plugins
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,33 @@ func TestBlockRestrictedAddr(t *testing.T) {
 		if err := blockRestrictedAddr("tcp", addr, nil); err != nil {
 			t.Errorf("address %q: unexpected block: %v", addr, err)
 		}
+	}
+}
+
+func TestOnlyTheContainerHostIsReachableAmongLinkLocalAddresses(t *testing.T) {
+	previous := containerHost
+	t.Cleanup(func() { containerHost = previous })
+	named := func(hosts string) {
+		containerHost = func() netip.Addr { return namedAddr(hosts, "host.containers.internal") }
+	}
+
+	named("127.0.0.1\tlocalhost\n169.254.1.2\thost.containers.internal host.docker.internal # podman\n")
+	if err := blockRestrictedAddr("tcp", "169.254.1.2:8686", nil); err != nil {
+		t.Errorf("the host is refused: %v", err)
+	}
+	for _, addr := range []string{"169.254.1.1:53", "169.254.169.254:80", "0.0.0.0:80"} {
+		if blockRestrictedAddr("tcp", addr, nil) == nil {
+			t.Errorf("address %q: expected to be blocked", addr)
+		}
+	}
+
+	named("169.254.169.254 host.containers.internal\n")
+	if blockRestrictedAddr("tcp", "169.254.169.254:80", nil) == nil {
+		t.Error("the metadata service is reachable under the name of the host")
+	}
+	named("# 169.254.1.2 host.containers.internal\n")
+	if blockRestrictedAddr("tcp", "169.254.1.2:8686", nil) == nil {
+		t.Error("an address that only a comment names is reachable")
 	}
 }
 

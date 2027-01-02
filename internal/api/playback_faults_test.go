@@ -65,8 +65,9 @@ func TestStorageThatDoesNotAnswerEndsTheRequest(t *testing.T) {
 			t.Fatalf("a mount that hangs answered %v", err)
 		}
 	}
-	if len(calls) != 1 {
-		t.Errorf("%d calls hang on the dead mount, want one for all requests", len(calls))
+	<-calls
+	if len(calls) != 0 {
+		t.Errorf("%d more calls hang on the dead mount, want one for all requests", len(calls))
 	}
 	close(release)
 	recorder := httptest.NewRecorder()
