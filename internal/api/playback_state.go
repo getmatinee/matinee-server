@@ -1205,16 +1205,6 @@ func (s *Server) playbackSummaryForIDs(c *gin.Context, parsedUserID uuid.UUID, m
 		JOIN media_files mf ON mf.media_id = m.id
 		LEFT JOIN playback_state ps ON ps.media_file_id = mf.id AND ps.user_id = $1
 		WHERE m.id IN `+database.In(2, len(mediaIDs))+` AND m.media_type NOT IN `+mediatype.SeriesSQL+accessFilter+`
-		UNION ALL
-		SELECT m.id, m.media_type, te.media_file_id, `+s.resumePositionExpr("ps", "m", "mf")+`, ps.watched, mf.duration_seconds, ps.last_played_at,
-		       ts.season_number, te.episode_number, ''
-		FROM media m
-		JOIN tv_series tvs ON tvs.media_id = m.id
-		JOIN tv_seasons ts ON ts.series_id = tvs.id
-		JOIN tv_episodes te ON te.season_id = ts.id
-		LEFT JOIN media_files mf ON mf.id = te.media_file_id
-		LEFT JOIN playback_state ps ON ps.media_file_id = te.media_file_id AND ps.user_id = $1
-		WHERE m.id IN `+database.In(2, len(mediaIDs))+` AND m.media_type IN `+mediatype.SeriesSQL+` AND te.media_file_id IS NOT NULL`+accessFilter+`
 		ORDER BY 1, 7 DESC NULLS LAST, 8, 9, 10
 	`, database.Expand([]any{parsedUserID}, mediaIDs)...)
 	if err != nil {
@@ -1257,9 +1247,13 @@ func (s *Server) playbackSummaryForIDs(c *gin.Context, parsedUserID uuid.UUID, m
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	episodes, err := s.seriesEpisodeCounts(c, parsedUserID, mediaIDs)
+	if err != nil {
+		return nil, err
+	}
 	var seriesIDs []uuid.UUID
 	for _, mid := range mediaIDs {
-		if mediatype.IsSeries(mediaTypes[mid.String()]) {
+		if _, ok := episodes[mid.String()]; ok {
 			seriesIDs = append(seriesIDs, mid)
 		}
 	}
@@ -1271,6 +1265,17 @@ func (s *Server) playbackSummaryForIDs(c *gin.Context, parsedUserID uuid.UUID, m
 	var summaries []PlaybackSummaryItem
 	for _, mid := range mediaIDs {
 		key := mid.String()
+		if count, ok := episodes[key]; ok {
+			item := PlaybackSummaryItem{MediaID: key}
+			if count.watched == count.total {
+				item.Watched = true
+				item.ProgressPercent = 100
+			} else {
+				continues[key].apply(&item)
+			}
+			summaries = append(summaries, item)
+			continue
+		}
 		files := byMedia[key]
 		if len(files) == 0 {
 			summaries = append(summaries, PlaybackSummaryItem{MediaID: key})
@@ -1302,8 +1307,6 @@ func (s *Server) playbackSummaryForIDs(c *gin.Context, parsedUserID uuid.UUID, m
 		case allWatched && len(files) > 0 && watchedCount > 0:
 			item.Watched = true
 			item.ProgressPercent = 100
-		case mediatype.IsSeries(mediaType):
-			continues[key].apply(&item)
 		case bestInProgress != nil:
 			item.InProgress = true
 			fid := bestInProgress.fileID.String()
@@ -1317,6 +1320,39 @@ func (s *Server) playbackSummaryForIDs(c *gin.Context, parsedUserID uuid.UUID, m
 	}
 
 	return summaries, nil
+}
+
+type episodeCount struct {
+	total, watched int
+}
+
+// Counted in the database, since a page of long series has thousands of episodes. Series without a playable episode are left out
+func (s *Server) seriesEpisodeCounts(c *gin.Context, userID uuid.UUID, mediaIDs []uuid.UUID) (map[string]episodeCount, error) {
+	rows, err := s.db.Query(`
+		SELECT m.id, COUNT(*), SUM(CASE WHEN ps.watched = TRUE THEN 1 ELSE 0 END)
+		FROM media m
+		JOIN tv_series tvs ON tvs.media_id = m.id
+		JOIN tv_seasons ts ON ts.series_id = tvs.id
+		JOIN tv_episodes te ON te.season_id = ts.id
+		LEFT JOIN playback_state ps ON ps.media_file_id = te.media_file_id AND ps.user_id = $1
+		WHERE m.id IN `+database.In(2, len(mediaIDs))+` AND m.media_type IN `+mediatype.SeriesSQL+` AND te.media_file_id IS NOT NULL
+		  AND `+accessPredicate(c, collectionMediaCols, 1)+`
+		GROUP BY m.id
+	`, database.Expand([]any{userID}, mediaIDs)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]episodeCount{}
+	for rows.Next() {
+		var mediaID uuid.UUID
+		var count episodeCount
+		if err := rows.Scan(&mediaID, &count.total, &count.watched); err != nil {
+			return nil, err
+		}
+		counts[mediaID.String()] = count
+	}
+	return counts, rows.Err()
 }
 
 // Where Continue watching picks a series up. Fields stay empty for a series nobody has played
@@ -1351,24 +1387,28 @@ func (s *Server) seriesContinueEpisodes(c *gin.Context, userID uuid.UUID, mediaI
 	}
 	next := `COALESCE((` + nextEpisodePartSQL("anchored.media_file_id", "$1", "anchored.watched = TRUE") + `), (` +
 		nextUnwatchedFileSQL("anchored.newest_first", "anchored.media_id", "anchored.media_file_id", "$1", "anchored.watched = TRUE") + `))`
-	// The left join keeps the planner on the episodes of the named series. An inner join lets it start from every state of the account
+	// Materialized with a left join, or the planner starts from every state of the account instead of the files of the named series
 	rows, err := s.db.Query(`
-		WITH anchored AS (
-			SELECT m.id AS media_id, mf.id AS media_file_id, ps.watched, mf.duration_seconds, ps.last_played_at,
+		WITH files AS MATERIALIZED (
+			SELECT m.id AS media_id, mf.id, ps.watched, mf.duration_seconds, ps.last_played_at,
 			       `+newestFirstSQL+` AS newest_first,
-			       COALESCE(`+s.resumePositionExpr("ps", "m", "mf")+`, 0) AS position,
-			       row_number() OVER (PARTITION BY m.id ORDER BY ps.last_played_at DESC NULLS LAST, ts.season_number, te.episode_number) AS rn
+			       COALESCE(`+s.resumePositionExpr("ps", "m", "mf")+`, 0) AS position
 			FROM media m
-			JOIN media_files mf ON mf.media_id = m.id`+episodeOfFileJoin+`
+			JOIN media_files mf ON mf.media_id = m.id
 			LEFT JOIN playback_state ps ON ps.media_file_id = mf.id AND ps.user_id = $1
 			WHERE m.id IN `+database.In(2, len(mediaIDs))+`
 			  AND mf.missing_since IS NULL
 			  AND `+accessPredicate(c, collectionMediaCols, 1)+`
+		), anchored AS (
+			SELECT mf.media_id, mf.id AS media_file_id, mf.watched, mf.duration_seconds, mf.last_played_at, mf.newest_first, mf.position,
+			       row_number() OVER (PARTITION BY mf.media_id ORDER BY mf.last_played_at DESC, ts.season_number, te.episode_number) AS rn
+			FROM files mf`+episodeOfFileJoin+`
+			WHERE mf.last_played_at IS NOT NULL
 		)
 		SELECT anchored.media_id, CAST(anchored.media_file_id AS TEXT), anchored.position, anchored.watched,
 		       anchored.duration_seconds, CAST((`+next+`) AS TEXT)
 		FROM anchored
-		WHERE anchored.rn = 1 AND anchored.last_played_at IS NOT NULL
+		WHERE anchored.rn = 1
 	`, database.Expand([]any{userID}, mediaIDs)...)
 	if err != nil {
 		return nil, err
