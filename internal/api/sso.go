@@ -258,7 +258,10 @@ func (s *Server) verifyAccountPassword(userID uuid.UUID, password string) error 
 		return errPasswordAttempts
 	}
 	err := s.checkAccountPassword(userID, password)
-	if errors.Is(err, errWrongPassword) {
+	switch {
+	case err == nil:
+		passwordFailures.forget(key)
+	case errors.Is(err, errWrongPassword):
 		passwordFailures.allow(key)
 	}
 	return err

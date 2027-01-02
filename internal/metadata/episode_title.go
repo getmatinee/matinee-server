@@ -10,12 +10,25 @@ package metadata
 import (
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
 	SeasonEpisodePattern    = regexp.MustCompile(`(?i)s(\d{1,4})[\s\-._]?e(\d{1,4})`)
 	AltSeasonEpisodePattern = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)`)
 )
+
+var airDatePattern = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})[\s._-](0[1-9]|1[0-2])[\s._-](0[1-9]|[12]\d|3[01])(?:[^0-9]|$)`)
+
+// The day in the filename of a daily show, which takes the place of season and episode there
+func FilenameAirDate(name string) (time.Time, bool) {
+	matches := airDatePattern.FindStringSubmatch(name)
+	if matches == nil || SeasonEpisodePattern.MatchString(name) || AltSeasonEpisodePattern.MatchString(name) {
+		return time.Time{}, false
+	}
+	day, err := time.Parse("2006-01-02", strings.Join(matches[1:], "-"))
+	return day, err == nil
+}
 
 var (
 	separatorRuns      = regexp.MustCompile(`[\s\-_.:;,!?']+`)
@@ -38,6 +51,7 @@ func SanitizeEpisodeTitle(seriesTitle, raw string) string {
 	}
 	title = SeasonEpisodePattern.ReplaceAllString(title, " ")
 	title = AltSeasonEpisodePattern.ReplaceAllString(title, " ")
+	title = airDatePattern.ReplaceAllString(title, " ")
 	title = innerSeparatorRuns.ReplaceAllString(title, " - ")
 	title = edgeSeparators.ReplaceAllString(title, "")
 	return stripReleaseInfo(strings.Join(strings.Fields(title), " "))

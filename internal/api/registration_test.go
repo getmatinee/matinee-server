@@ -9,6 +9,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -276,5 +277,33 @@ func TestStartingWithoutASecretNamesNoAccount(t *testing.T) {
 		if code != http.StatusUnauthorized || payload["code"] != ErrSessionExpired {
 			t.Errorf("%s answered %d %v, want 401 with %s", address, code, payload, ErrSessionExpired)
 		}
+	}
+}
+
+// Every guess comes from another address, which the limit per address does not see
+func TestARegistrationCodeTakesFiveWrongGuesses(t *testing.T) {
+	f := newAuthzFixture(t)
+	code := func(pin string) string {
+		hash, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(hash)
+	}
+	session := uuid.New()
+	f.exec(`INSERT INTO registration_sessions (id, email, pin_hash, secret_validated, expires_at) VALUES ($1, 'guess@example.test', $2, TRUE, $3)`,
+		session, code("123456"), time.Now().Add(time.Hour))
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM registration_sessions WHERE id = $1`, session) })
+	for n := range registrationPINFailures.max {
+		if err := f.server.verifyRegistrationSessionPIN(session, fmt.Sprintf("00000%d", n)); !errors.Is(err, errRegistrationPINWrong) {
+			t.Fatalf("guess %d = %v", n+1, err)
+		}
+	}
+	if err := f.server.verifyRegistrationSessionPIN(session, "123456"); !errors.Is(err, errRegistrationSessionInvalid) {
+		t.Errorf("the right code after five wrong ones = %v, want the code used up", err)
+	}
+	f.exec(`UPDATE registration_sessions SET pin_hash = $2 WHERE id = $1`, session, code("654321"))
+	if err := f.server.verifyRegistrationSessionPIN(session, "654321"); err != nil {
+		t.Errorf("the code of a second mail = %v, want it accepted", err)
 	}
 }

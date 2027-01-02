@@ -10,10 +10,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/getmatinee/matinee-server/internal/metadata"
 	"github.com/google/uuid"
 )
 
@@ -136,5 +142,62 @@ func TestTheSeriesDetailCarriesTheAgeRating(t *testing.T) {
 	}
 	if len(body.Genres) != 1 || body.Genres[0].Name != "Drama" {
 		t.Errorf("series genres = %v, want Drama", body.Genres)
+	}
+}
+
+func TestAnUnreachableProviderNeverEmptiesAPerson(t *testing.T) {
+	f := newCastFixture(t, "test-key")
+	movie := f.insertMovie(t, "Film", new(603))
+	people := make([]uuid.UUID, 12)
+	for i := range people {
+		people[i] = uuid.New()
+		f.exec(`INSERT INTO people (id, tmdb_person_id, name) VALUES ($1, $2, $3)`, people[i], 1000+i, fmt.Sprintf("Person %d", i))
+		f.exec(`INSERT INTO media_cast (media_id, person_id, cast_order) VALUES ($1, $2, $3)`, movie, people[i], i)
+	}
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM people WHERE tmdb_person_id >= 1000`) })
+	f.exec(`INSERT INTO person_details (person_id, biography, fetched_at) VALUES ($1, 'Born in Wales.', NOW())`, people[0])
+	biography := func() (text string) {
+		if err := f.db.QueryRow(`SELECT biography FROM person_details WHERE person_id = $1`, people[0]).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+
+	var asked atomic.Int32
+	interceptEnrichment(t, func(req *http.Request) (*http.Response, error) {
+		asked.Add(1)
+		return nil, errors.New("dial tcp: no such host")
+	})
+	if err := f.server.fetchPersonDetails(context.Background(), people[0], 1000); !errors.Is(err, errLookupUnanswered) {
+		t.Fatalf("lookup without a network = %v", err)
+	}
+	if biography() != "Born in Wales." {
+		t.Error("the stored biography was emptied")
+	}
+	asked.Store(0)
+	if n := f.server.fillPersonDetails(context.Background()); n != 0 {
+		t.Errorf("the sweep counts %d people, so it would go on without an end", n)
+	}
+	// Requests that fail on their connection are sent twice
+	if n := asked.Load(); n > 2*metadata.UnansweredLimit {
+		t.Errorf("%d requests without an answer, want the sweep to stop after %d people", n, metadata.UnansweredLimit)
+	}
+	var stored int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM person_details`).Scan(&stored); err != nil || stored != 1 {
+		t.Errorf("%d people stored, want only the one from before: %v", stored, err)
+	}
+
+	interceptEnrichment(t, func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+	})
+	if err := f.server.fetchPersonDetails(context.Background(), people[0], 1000); err == nil {
+		t.Fatal("an unknown person was reported as found")
+	}
+	if biography() != "Born in Wales." {
+		t.Error("an entry TMDB removed took the stored biography with it")
+	}
+	_ = f.server.fetchPersonDetails(context.Background(), people[1], 1001)
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM person_details WHERE person_id = $1`, people[1]).Scan(&stored); err != nil || stored != 1 {
+		t.Error("a person TMDB does not know is asked for at every page open")
 	}
 }

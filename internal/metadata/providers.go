@@ -460,6 +460,14 @@ func NotFound(err error) bool {
 	return hasHTTPStatus(err, http.StatusNotFound)
 }
 
+// Reports a failure that says nothing about the item asked for, as without a network, with a refused key or from a provider that is down
+func Unanswered(err error) bool {
+	return err != nil && !hasHTTPStatus(err, http.StatusBadRequest, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity, http.StatusInternalServerError)
+}
+
+// Lookups in a row without an answer after which a sweep leaves the rest for its next run
+const UnansweredLimit = 5
+
 func hasHTTPStatus(err error, statuses ...int) bool {
 	var status *httpStatusError
 	if !errors.As(err, &status) {

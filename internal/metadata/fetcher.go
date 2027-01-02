@@ -27,6 +27,7 @@ import (
 
 	"github.com/getmatinee/matinee-server/internal/atomicfile"
 	"github.com/getmatinee/matinee-server/internal/models"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -334,7 +335,8 @@ func searchWithFallback(search func(string, *int) ([]SearchResult, error), title
 
 func normalizeTitle(s string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+	// File names from a Mac split an accented letter in two, which the filter below would drop the accent of
+	for _, r := range strings.ToLower(norm.NFC.String(s)) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		} else if unicode.IsSpace(r) {
@@ -1179,15 +1181,15 @@ func (f *MetadataFetcher) AlbumProvider(provider string) AlbumProvider {
 
 var artistDetailsMemo memo[*ArtistDetails]
 
-// Memoized per process, fanart.tv's landscape wins over TheAudioDB's, and nil for a compilation or an unknown artist
-func (f *MetadataFetcher) ArtistDetails(artist string) *ArtistDetails {
+// Nil for a compilation or an unknown artist. An error means the provider gave no answer, so nothing may be stored as unknown
+func (f *MetadataFetcher) ArtistDetails(artist string) (*ArtistDetails, error) {
 	if strings.TrimSpace(artist) == "" || IsVariousArtists(artist) {
-		return nil
+		return nil, nil
 	}
 	key := normalizeTitle(artist)
 	scope := f.settings.Providers.FanartTVAPIKey + "\x00" + f.settings.Providers.AudioDBAPIKey + "\x00" + f.settings.ProviderLanguage
 	if cached, ok := artistDetailsMemo.get(scope, key); ok {
-		return cached
+		return cached, nil
 	}
 	details, err := f.audiodb.ArtistDetails(artist, f.settings.ProviderLanguage)
 	if err != nil {
@@ -1201,11 +1203,11 @@ func (f *MetadataFetcher) ArtistDetails(artist string) *ArtistDetails {
 			details.Fanart = fanart
 		}
 	}
-	// An artist a paused provider could not answer for is asked again, not remembered as unknown
-	if !errors.Is(err, ErrProviderBusy) {
-		artistDetailsMemo.put(scope, key, details)
+	if Unanswered(err) {
+		return details, err
 	}
-	return details
+	artistDetailsMemo.put(scope, key, details)
+	return details, nil
 }
 
 // Adds the artist fanart as backdrop, never for an audiobook, whose backdrop comes from local art or its cover
@@ -1217,7 +1219,7 @@ func (f *MetadataFetcher) FillAlbumBackdrop(acc *AlbumDetails, q AlbumQuery) {
 	if strings.TrimSpace(artist) == "" {
 		artist = q.Artist
 	}
-	if details := f.ArtistDetails(artist); details != nil {
+	if details, _ := f.ArtistDetails(artist); details != nil {
 		acc.BackdropURL = details.Fanart
 	}
 }

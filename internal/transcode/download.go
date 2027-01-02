@@ -646,7 +646,7 @@ func generateDownloadMP4(ctx context.Context, caps *Capabilities, ffmpegPath, ba
 		key, plan.mode(), encoderLabel(plan, caps, useHW), height)
 
 	retryable := func(err error) bool {
-		return err != nil && ctx.Err() == nil && !errors.Is(err, ffmpegrun.ErrBusy)
+		return err != nil && ctx.Err() == nil && !errors.Is(err, ffmpegrun.ErrBusy) && !storageFull(err)
 	}
 	attempt := func(p downloadPlan, hw bool) error {
 		guard := ffmpegrun.Guard{}

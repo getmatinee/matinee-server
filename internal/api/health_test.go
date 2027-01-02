@@ -9,6 +9,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http/httptest"
 	"os"
@@ -222,6 +223,39 @@ func TestDataDirsOnOneVolumeRaiseOneProblem(t *testing.T) {
 	})
 	if problems := f.server.diskSpaceProblems(t.Context()); len(problems) != 1 {
 		t.Errorf("directories on one full volume raised %q, want one problem", problemIDs(problems))
+	}
+}
+
+func TestALowDiskStaysReportedWhileItDoesNotAnswer(t *testing.T) {
+	f, _ := newPregenFixture(t)
+	f.server.config.HLSCachePath = t.TempDir()
+	first := f.server.dataDirs()[0].path
+	var silent bool
+	free := gib
+	replaceSeam(t, &volumeUsage, func(path string) (diskspace.Usage, error) {
+		if silent && path == first {
+			return diskspace.Usage{}, errors.New("input/output error")
+		}
+		if path == first {
+			return diskspace.Usage{Volume: "first", Free: free, Total: 100 * gib}, nil
+		}
+		return diskspace.Usage{Volume: "other", Free: 50 * gib, Total: 100 * gib}, nil
+	})
+	check := func() int {
+		problems := f.server.diskSpaceProblems(t.Context())
+		f.server.replaceProblems(problemKindDiskSpace, problems)
+		return len(problems)
+	}
+	if check() != 1 {
+		t.Fatal("the full disk was not reported")
+	}
+	silent = true
+	if check() != 1 {
+		t.Error("the warning went away because the disk gave no answer")
+	}
+	silent, free = false, 50*gib
+	if check() != 0 {
+		t.Error("the warning stays although the disk answers with enough room")
 	}
 }
 

@@ -244,6 +244,7 @@ func TestOnlyLoweredClassesRenice(t *testing.T) {
 		{"playback keeps its priority", Playback, false},
 		{"analysis runs low", Analysis, true},
 		{"downloads run low", Download, true},
+		{"probes of a scan run low", Scan, true},
 		{"previews run low by default", Preview, true},
 		{"previews an admin set to normal keep their priority", PreviewNormal, false},
 	}

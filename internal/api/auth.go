@@ -94,7 +94,9 @@ func (s *Server) refreshReplacement(previous string) string {
 
 // Storage failures roll back the consumption so the client can retry
 func (s *Server) refreshSession(c *gin.Context) {
-	if !loginLimiter.allow("refresh:" + clientKey(c)) {
+	// Every open app of a household renews its session from one address, so only refused tokens count
+	refreshKey := "refresh:" + clientKey(c)
+	if loginLimiter.exhausted(refreshKey) {
 		jsonError(c, http.StatusTooManyRequests, ErrTooManyAttempts, "Too many attempts, try again later")
 		return
 	}
@@ -102,6 +104,7 @@ func (s *Server) refreshSession(c *gin.Context) {
 		RefreshToken string `json:"refresh_token" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || !strings.HasPrefix(req.RefreshToken, refreshTokenPrefix) {
+		loginLimiter.allow(refreshKey)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Refresh token required"})
 		return
 	}
@@ -148,6 +151,7 @@ func (s *Server) refreshSession(c *gin.Context) {
 			storageError(err)
 			return
 		}
+		loginLimiter.allow(refreshKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid refresh token"})
 		return
 	}
@@ -167,6 +171,7 @@ func (s *Server) refreshSession(c *gin.Context) {
 			storageError(err)
 			return
 		}
+		loginLimiter.allow(refreshKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid refresh token"})
 		return
 	}
@@ -365,6 +370,7 @@ func (s *Server) login(c *gin.Context) {
 		identity, err := provider.Authenticate(identifier, req.Password)
 		switch {
 		case err == nil:
+			passwordFailures.forget(attemptKey)
 			s.finishDirectoryLogin(c, provider.PluginID, *identity, req.TOTPCode)
 			return
 		case errors.Is(err, plugins.ErrAuthRejected):
@@ -403,6 +409,7 @@ func (s *Server) login(c *gin.Context) {
 		jsonError(c, http.StatusUnauthorized, ErrInvalidCredentials, "Invalid credentials")
 		return
 	}
+	passwordFailures.forget(attemptKey)
 	s.finishLogin(c, account, signInMethodPassword, req.TOTPCode, nil)
 }
 

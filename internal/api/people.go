@@ -10,6 +10,9 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/getmatinee/matinee-server/internal/metadata"
@@ -83,7 +86,20 @@ func (s *Server) personLibrary(ctx context.Context, personID uuid.UUID) (string,
 	return libraryID.String, err == nil && libraryID.Valid
 }
 
-// Stores an empty row when the lookup fails, so the next page open costs no request until the retry window passes
+var errLookupUnanswered = errors.New("the provider gave no answer")
+
+// Keeps pages fast while the provider is out of reach, since every open would wait for the same timeout
+type lookupPause struct {
+	until atomic.Int64
+}
+
+const lookupPauseFor = 5 * time.Minute
+
+func (p *lookupPause) start() { p.until.Store(time.Now().Add(lookupPauseFor).UnixNano()) }
+
+func (p *lookupPause) active() bool { return time.Now().UnixNano() < p.until.Load() }
+
+// Stores an empty row for a person the provider does not know, so the next page open costs no request until the retry window passes
 func (s *Server) fetchPersonDetails(ctx context.Context, personID uuid.UUID, tmdbID int64) error {
 	libraryID, ok := s.personLibrary(ctx, personID)
 	if !ok {
@@ -94,8 +110,19 @@ func (s *Server) fetchPersonDetails(ctx context.Context, personID uuid.UUID, tmd
 		return err
 	}
 	details, err := tmdb.GetPerson(tmdbID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if metadata.Unanswered(err) {
+		return fmt.Errorf("%w: %w", errLookupUnanswered, err)
+	}
 	if err != nil {
-		details = &metadata.PersonDetails{}
+		if _, storeErr := s.db.ExecContext(ctx, `
+			INSERT INTO person_details (person_id, lookup_language, fetched_at) VALUES ($1, $2, NOW())
+			ON CONFLICT (person_id) DO UPDATE SET fetched_at = excluded.fetched_at`, personID, settings.ProviderLanguage); storeErr != nil {
+			return storeErr
+		}
+		return err
 	}
 	if _, storeErr := s.db.ExecContext(ctx, `
 		INSERT INTO person_details (person_id, biography, lookup_language, birthday, deathday, place_of_birth,
@@ -110,7 +137,7 @@ func (s *Server) fetchPersonDetails(ctx context.Context, personID uuid.UUID, tmd
 		details.PlaceOfBirth, details.KnownFor, details.IMDBID, details.Homepage); storeErr != nil {
 		return storeErr
 	}
-	return err
+	return nil
 }
 
 type personTarget struct {
@@ -152,14 +179,24 @@ func (s *Server) fillPersonDetails(ctx context.Context) int {
 	if err != nil {
 		return 0
 	}
-	processed := 0
+	processed, silent := 0, 0
 	for _, item := range targets {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.fetchPersonDetails(ctx, item.id, item.tmdbID); err != nil && ctx.Err() == nil {
+		err := s.fetchPersonDetails(ctx, item.id, item.tmdbID)
+		if err != nil && ctx.Err() == nil {
 			s.logDebug("person details for %s not fetched: %v", item.id, err)
 		}
+		if errors.Is(err, errLookupUnanswered) {
+			// Nobody was stored, so another pass would take the same people again
+			if silent++; silent == metadata.UnansweredLimit {
+				s.sweepLogf("warn", "cast: TMDB gives no answer, the remaining people wait for the next run: %v", err)
+				return 0
+			}
+			continue
+		}
+		silent = 0
 		processed++
 	}
 	if processed > 0 {

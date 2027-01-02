@@ -101,6 +101,7 @@ type streamSessionResponse struct {
 	Subtitles        []directPlaySubtitle `json:"subtitles,omitempty"`
 	Chapters         []transcode.Chapter  `json:"chapters,omitempty"`
 	SubtitleOffsetMs *int                 `json:"subtitle_offset_ms,omitempty"`
+	DamagedAtSeconds *int                 `json:"damaged_at_seconds,omitempty"`
 }
 
 func sourceHeight(info *transcode.MediaInfo) int {
@@ -386,6 +387,7 @@ func (s *Server) createStreamSession(c *gin.Context) {
 			AttemptID:        attempt,
 			Chapters:         transcode.ShownChapters(info.Chapters),
 			SubtitleOffsetMs: &offset,
+			DamagedAtSeconds: s.knownDamageSeconds(filePath),
 		})
 		return
 	}
@@ -468,7 +470,20 @@ func (s *Server) createStreamSession(c *gin.Context) {
 		Subtitles:        subtitles,
 		Chapters:         transcode.ShownChapters(sess.Info.Chapters),
 		SubtitleOffsetMs: &offset,
+		DamagedAtSeconds: s.knownDamageSeconds(sess.InputPath),
 	})
+}
+
+func (s *Server) knownDamageSeconds(path string) *int {
+	if s.transcoder == nil {
+		return nil
+	}
+	at, damaged := s.transcoder.KnownDamage(path)
+	if !damaged {
+		return nil
+	}
+	seconds := int(at)
+	return &seconds
 }
 
 // Absent or unknown indexes yield nil, leaving the source's default track in charge rather than failing the request
@@ -854,6 +869,18 @@ func (s *Server) writeSegmentError(c *gin.Context, sess *transcode.Session, reso
 	case errors.Is(err, transcode.ErrSegmentPastEnd):
 		writeSegmentPastEnd(c)
 		return
+	case errors.Is(err, transcode.ErrSourceDamaged):
+		at, _ := s.transcoder.KnownDamage(sess.InputPath)
+		c.Header("Cache-Control", "no-store")
+		jsonError(c, http.StatusUnprocessableEntity, ErrFileDamaged, "The file is damaged or incomplete", gin.H{"at_seconds": int(at)})
+		return
+	case errors.Is(err, transcode.ErrStorageFull):
+		if sess.NoteFailure() {
+			logbuffer.Logf("error", "stream", "Session %s cannot write %s, the disk of the transcode cache is full: %v", sess.ID, resource, err)
+		}
+		c.Header("Cache-Control", "no-store")
+		jsonError(c, http.StatusInsufficientStorage, ErrStorageFull, "No space left to convert this video")
+		return
 	case errors.Is(err, ffmpegrun.ErrBusy), errors.Is(err, transcode.ErrSegmentTimeout), errors.Is(err, context.DeadlineExceeded):
 		s.logDebug("stream: %s of session %s is not ready: %v", resource, sess.ID, err)
 		writeTranscoderBusy(c)
@@ -996,22 +1023,36 @@ func textSubtitleRendition(c *gin.Context, filePath, rawIndex string) (transcode
 var (
 	errMediaFileMissing    = errors.New("media file is not in storage")
 	errMediaFileUnreadable = errors.New("media file cannot be read")
+	errMediaStorageOffline = errors.New("the storage of the media file does not answer")
 )
+
+// Long enough for a disk that has to spin up
+var openFileTimeout = 20 * time.Second
 
 // Every path that opens a file goes through here, extras included, and a stamped missing file stays refused until a scan finds it
 func (s *Server) getMediaFilePath(fileID uuid.UUID) (string, error) {
-	var relative string
-	var missing sql.NullTime
-	err := s.db.QueryRow(`SELECT file_path, missing_since FROM playable_files WHERE id = $1`, fileID).Scan(&relative, &missing)
-	if errors.Is(err, sql.ErrNoRows) {
+	full, missing, err := s.storedMediaFile(fileID)
+	if err == nil && missing {
 		return "", errMediaFileMissing
+	}
+	return full, err
+}
+
+func (s *Server) storedMediaFile(fileID uuid.UUID) (full string, missing bool, err error) {
+	var relative string
+	var since sql.NullTime
+	err = s.db.QueryRow(`SELECT file_path, missing_since FROM playable_files WHERE id = $1`, fileID).Scan(&relative, &since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, errMediaFileMissing
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if missing.Valid {
-		return "", errMediaFileMissing
-	}
+	full, err = s.resolveMediaFile(relative)
+	return full, since.Valid, err
+}
+
+func (s *Server) resolveMediaFile(relative string) (string, error) {
 	if full := mediapath.Resolve(s.config.MediaPath, relative); remotemedia.Holds(full) {
 		return full, nil
 	}
@@ -1030,21 +1071,55 @@ func (s *Server) getMediaFilePath(fileID uuid.UUID) (string, error) {
 
 // The path of a file a request is about to open, refused with the missing-file error when storage does not hold it
 func (s *Server) openableMediaFile(ctx context.Context, fileID uuid.UUID) (string, error) {
-	full, err := s.getMediaFilePath(fileID)
+	full, missing, err := s.storedMediaFile(fileID)
 	if err != nil {
 		return "", err
 	}
 	// Opened rather than only looked at, since a file the server may not read still answers to stat
-	if err := remotemedia.Check(ctx, full); err != nil {
+	err = s.openWithin(ctx, full)
+	if missing {
+		// Files that are back have to pass a scan first, since something else may lie under the name by now
+		if err == nil {
+			s.rescanVanishedFile(fileID)
+		}
+		return "", errMediaFileMissing
+	}
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			s.rescanVanishedFile(fileID)
 			return "", errMediaFileMissing
+		}
+		if errors.Is(err, errMediaStorageOffline) {
+			logbuffer.Logf("warn", "stream", "The storage of %s did not answer within %s", full, openFileTimeout)
+			return "", errMediaStorageOffline
 		}
 		logbuffer.Logf("warn", "stream", "Could not open %s: %v", full, err)
 		return "", errMediaFileUnreadable
 	}
 	return full, nil
 }
+
+// Dead network mounts never return from open, so every request for the same file shares the one call that hangs
+func (s *Server) openWithin(ctx context.Context, full string) error {
+	if remotemedia.Holds(full) {
+		return remotemedia.Check(ctx, full)
+	}
+	result := s.fileOpens.DoChan(full, func() (any, error) {
+		return nil, checkMediaFile(context.Background(), full)
+	})
+	timer := time.NewTimer(openFileTimeout)
+	defer timer.Stop()
+	select {
+	case opened := <-result:
+		return opened.Err
+	case <-timer.C:
+		return errMediaStorageOffline
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+var checkMediaFile = remotemedia.Check
 
 // One scan of the folder per file and ten minutes is enough, since the scan stamps the file and later requests stop here
 const vanishedRescanEvery = 10 * time.Minute
@@ -1104,6 +1179,9 @@ func respondMediaFileError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, errMediaFileMissing):
 		jsonError(c, http.StatusNotFound, ErrFileMissing, "Media file not found on disk")
+	case errors.Is(err, errMediaStorageOffline):
+		c.Header("Retry-After", "5")
+		jsonError(c, http.StatusServiceUnavailable, ErrStorageOffline, "The storage of the media file does not answer")
 	case errors.Is(err, errMediaFileUnreadable):
 		jsonError(c, http.StatusInternalServerError, ErrFileUnreadable, "Media file cannot be read")
 	default:

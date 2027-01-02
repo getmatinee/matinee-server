@@ -68,11 +68,21 @@ func (s *Server) getMusicArtist(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load artist"})
 		return
 	}
-	if !known && allowed && !metadata.IsVariousArtists(name) && !requestKidsModeActive(c) && s.artistVisible(c, libraryID, name) {
+	if !known && allowed && !s.lookupPause.active() && !metadata.IsVariousArtists(name) && !requestKidsModeActive(c) && s.artistVisible(c, libraryID, name) {
 		fetcher := metadata.NewMetadataFetcher(settings).WithContext(c.Request.Context())
 		// Page views read the sidecars of the artist folder and leave writing them to the library jobs
 		sidecars := metadata.ArtistSidecars{MediaRoot: s.config.MediaPath, PreferLocal: settings.PreferLocal}
-		if err := metadata.StoreArtist(c.Request.Context(), s.db, s.config.MetadataCachePath, name, settings.ProviderLanguage, fetcher.ArtistDetails(name), sidecars); err != nil {
+		found, err := fetcher.ArtistDetails(name)
+		if err != nil {
+			// Leaving the page cancels the request, which says nothing about the provider
+			if c.Request.Context().Err() == nil {
+				s.lookupPause.start()
+			}
+			err = metadata.SyncArtistSidecars(c.Request.Context(), s.db, name, sidecars)
+		} else {
+			err = metadata.StoreArtist(c.Request.Context(), s.db, s.config.MetadataCachePath, name, settings.ProviderLanguage, found, sidecars)
+		}
+		if err != nil {
 			s.logDebug("artist details for %q not stored: %v", name, err)
 		}
 		details, _, _ = s.loadArtist(c, name, settings.ProviderLanguage)

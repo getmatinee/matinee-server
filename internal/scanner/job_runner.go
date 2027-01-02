@@ -697,6 +697,12 @@ func (r *Scanner) runScanJob(ctx context.Context, job *models.LibraryJob, tally 
 	if report != nil {
 		report(0, "Checking renamed media...")
 	}
+	// Only a changed folder list releases anything, and that always asks for a scan of the whole library
+	if cache.scope == nil {
+		if err := r.claimReleasedFolders(ctx, library, logf); err != nil {
+			return err
+		}
+	}
 	if err := r.relocateMovedFiles(ctx, library, logf); err != nil {
 		return err
 	}

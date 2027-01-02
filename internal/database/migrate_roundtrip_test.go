@@ -188,3 +188,28 @@ func TestMigrateCarriesEverythingBothWays(t *testing.T) {
 	defer back.Close()
 	assertRoundTrip(t, back, seed, "after the copy back to SQLite")
 }
+
+func TestACopyThatStopsNamesTheTableRow(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name, schema string) *sql.DB {
+		db, err := NewConnection("sqlite://" + filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		if _, err := db.Exec(schema); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	source := open("source.db", `CREATE TABLE item (id TEXT, size INTEGER); INSERT INTO item VALUES ('first', 1), ('broken-one', -1), ('last', 2)`)
+	target := open("target.db", `CREATE TABLE item (id TEXT, size INTEGER CHECK (size > 0))`)
+	tx, err := source.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = copyTable(tx, target, "item", nil); err == nil || !strings.Contains(err.Error(), "row 2") || !strings.Contains(err.Error(), "broken-one") {
+		t.Errorf("error = %v, want the row it stopped at", err)
+	}
+}

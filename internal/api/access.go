@@ -10,6 +10,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"path"
 
 	"github.com/getmatinee/matinee-server/internal/database"
 	"github.com/getmatinee/matinee-server/internal/mediatype"
@@ -21,6 +22,21 @@ func isAdminContext(c *gin.Context) bool {
 	v, _ := c.Get("is_admin")
 	admin, _ := v.(bool)
 	return admin
+}
+
+// Ordinary accounts see the name of a file and never where the server keeps it
+func shownPath(c *gin.Context, stored string) string {
+	if isAdminContext(c) {
+		return stored
+	}
+	return path.Base(stored)
+}
+
+func shownFolder(c *gin.Context, stored *string) *string {
+	if isAdminContext(c) {
+		return stored
+	}
+	return nil
 }
 
 type mediaCols struct {

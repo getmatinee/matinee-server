@@ -1022,7 +1022,7 @@ func audioExtrasFromTags(path string, tags map[string]string) (string, *float64,
 func (r *Scanner) probeAudioTags(ctx context.Context, mediaFileID uuid.UUID, path string, fallbackTrack, fallbackDisc int, fileInfo os.FileInfo) (*audioFileTags, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	info, err := transcode.ProbeCached(ctx, transcode.FFprobeBin, path)
+	info, err := transcode.ProbeInBackground(ctx, transcode.FFprobeBin, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1088,7 +1088,7 @@ func (r *Scanner) probeAudioTags(ctx context.Context, mediaFileID uuid.UUID, pat
 func (r *Scanner) backfillTrackAudioExtras(ctx context.Context, mediaFileID uuid.UUID, path string) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	info, err := transcode.ProbeCached(ctx, transcode.FFprobeBin, path)
+	info, err := transcode.ProbeInBackground(ctx, transcode.FFprobeBin, path)
 	if err != nil || info == nil {
 		return
 	}

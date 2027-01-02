@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -115,6 +116,12 @@ type periodicJob struct {
 	paused  func() bool
 	extra   func(*Server) map[string]any
 	run     func(s *Server, manual bool)
+	applies func() bool
+}
+
+// Leaves out what the database in use has no need for
+func scheduledJobs() []periodicJob {
+	return slices.DeleteFunc(slices.Clone(periodicJobs), func(job periodicJob) bool { return job.applies != nil && !job.applies() })
 }
 
 var periodicJobs = []periodicJob{
@@ -189,6 +196,15 @@ var periodicJobs = []periodicJob{
 		hours:   func(js models.JobsSettings) int { return js.MaintenanceIntervalHours },
 		running: maintenanceRunning.Load,
 		run:     func(s *Server, _ bool) { s.runMaintenance() },
+	},
+	{
+		id:      databaseBackupJob,
+		enabled: databaseBackupEnabled,
+		hours:   func(js models.JobsSettings) int { return js.DatabaseBackupIntervalHours },
+		running: databaseBackupRunning.Load,
+		extra:   (*Server).databaseBackupExtra,
+		run:     (*Server).runDatabaseBackup,
+		applies: usesSQLite,
 	},
 }
 
@@ -296,7 +312,7 @@ func (s *Server) jobSchedulesPayload() gin.H {
 	}
 
 	schedules := []jobSchedule{autoScan}
-	for _, job := range periodicJobs {
+	for _, job := range scheduledJobs() {
 		schedules = append(schedules, job.schedule(s, js, lastRuns))
 	}
 	return gin.H{
@@ -381,7 +397,7 @@ func (s *Server) runJobScheduleNow(c *gin.Context) {
 			}
 		}
 	}
-	for _, job := range periodicJobs {
+	for _, job := range scheduledJobs() {
 		if job.id == id {
 			run = func() { job.run(s, true) }
 		}

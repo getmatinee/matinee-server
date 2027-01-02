@@ -118,3 +118,9 @@ func TestFetchSettingsKeepsTheLocalHalf(t *testing.T) {
 		})
 	}
 }
+
+func TestATitleFromASplitAccentIsStoredWhole(t *testing.T) {
+	if got := guessTitleFromFilename("Ame\u0301lie.mkv"); got != "Am\u00e9lie" {
+		t.Errorf("title = %q, want the accent joined with its letter", got)
+	}
+}

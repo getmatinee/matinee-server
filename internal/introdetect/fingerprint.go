@@ -10,13 +10,20 @@ package introdetect
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/getmatinee/matinee-server/internal/ffmpegrun"
 )
 
 // 4096-sample FFT window with 2/3 overlap at 11025 Hz, hopping 1365 samples per point
 const secondsPerPoint = 1365.0 / 11025.0
+
+// Files on a stalled disk would otherwise use up the time of the whole season
+var fileTimeout = 5 * time.Minute
+
+var errFileTimeout = errors.New("the audio could not be read in time")
 
 // Decodes dur seconds from start of the file's first audio stream into raw chromaprint sub-fingerprints
 func extractFingerprint(ctx context.Context, ffmpegBin, path string, start, dur float64) ([]uint32, error) {
@@ -29,8 +36,13 @@ func extractFingerprint(ctx context.Context, ffmpegBin, path string, start, dur 
 		"-f", "chromaprint", "-fp_format", "raw",
 		"pipe:1",
 	)
-	out, err := ffmpegrun.Output(ctx, ffmpegBin, args, ffmpegrun.Analysis)
+	fileCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+	defer cancel()
+	out, err := ffmpegrun.Output(fileCtx, ffmpegBin, args, ffmpegrun.Analysis)
 	if err != nil {
+		if fileCtx.Err() != nil && ctx.Err() == nil {
+			return nil, errFileTimeout
+		}
 		return nil, err
 	}
 	return parseRawFingerprint(out), nil

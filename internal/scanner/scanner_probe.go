@@ -76,7 +76,7 @@ func (r *Scanner) probeAndStoreTracks(ctx context.Context, mediaFileID uuid.UUID
 	if err != nil {
 		return false, err
 	}
-	info, err := transcode.ProbeCached(ctx, transcode.FFprobeBin, absolutePath)
+	info, err := transcode.ProbeInBackground(ctx, transcode.FFprobeBin, absolutePath)
 	if err != nil {
 		r.deps.LogDebug("probe failed for %s: %v", absolutePath, err)
 		return false, r.rememberUnreadable(ctx, mediaFileID, before, err)
@@ -318,6 +318,11 @@ func (r *Scanner) cleanupMissingFiles(ctx context.Context, library *models.Libra
 			continue
 		}
 		abs := mediapath.Resolve(r.deps.Config.MediaPath, o.filePath)
+		// Hidden like a file that is gone, so the history survives when the folder returns or another library takes it
+		if len(roots) > 0 && !insideAny(roots, abs) {
+			missing = append(missing, o)
+			continue
+		}
 		if _, err := os.Stat(abs); err != nil {
 			if os.IsNotExist(err) {
 				missing = append(missing, o)

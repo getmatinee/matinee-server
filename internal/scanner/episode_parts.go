@@ -83,21 +83,22 @@ func (f *episodeFolder) compareSidecars() bool {
 	type claim struct{ season, episode int }
 	claims := map[claim]string{}
 	for _, name := range f.names {
-		if len(filenameEpisodeNumbers(name)) == 0 {
+		path := filepath.Join(f.path, name)
+		if len(filenameEpisodeNumbers(path)) == 0 {
 			continue
 		}
-		metas, err := metadata.ReadEpisodeNFO(filepath.Join(f.path, strings.TrimSuffix(name, filepath.Ext(name))+".nfo"))
+		metas, err := metadata.ReadEpisodeNFO(strings.TrimSuffix(path, filepath.Ext(path)) + ".nfo")
 		if err != nil {
 			continue
 		}
 		season, _ := seasonFromEpisodeFilename(name)
-		for _, episode := range parseEpisodeNumbers(metas, name) {
+		for _, episode := range parseEpisodeNumbers(metas, path) {
 			other, taken := claims[claim{season, episode}]
-			if taken && namedApart(name, other) {
+			if taken && namedApart(path, other) {
 				f.contradicts = true
 				return true
 			}
-			claims[claim{season, episode}] = name
+			claims[claim{season, episode}] = path
 		}
 	}
 	return false
@@ -149,7 +150,7 @@ func (r *Scanner) laterEpisodeParts(folder string, names []string, known map[str
 	for _, name := range names {
 		_, number := splitEpisodePart(name)
 		season, _ := seasonFromEpisodeFilename(name)
-		key := fmt.Sprintf("%d/%v", season, filenameEpisodeNumbers(name))
+		key := fmt.Sprintf("%d/%v", season, filenameEpisodeNumbers(filepath.Join(folder, name)))
 		if groups[key] == nil {
 			groups[key] = map[int][]string{}
 		}
@@ -237,8 +238,8 @@ func (r *Scanner) pairLaterPart(folder string, number int, files []string, first
 func (r *Scanner) bestSlotFile(folder string, names []string, known map[string]knownMediaFile) string {
 	best := names[0]
 	describe := func(name string) slotFile {
-		file := slotFile{path: name, created: time.Now()}
 		path := filepath.Join(folder, name)
+		file := slotFile{path: path, created: time.Now()}
 		if info, err := os.Stat(path); err == nil {
 			file.size = info.Size()
 		}
@@ -248,7 +249,7 @@ func (r *Scanner) bestSlotFile(folder string, names []string, known map[string]k
 		return file
 	}
 	for _, name := range names[1:] {
-		numbers := filenameEpisodeNumbers(name)
+		numbers := filenameEpisodeNumbers(filepath.Join(folder, name))
 		if len(numbers) > 0 && takesEpisodeSlot(describe(name), describe(best), numbers[0]) {
 			best = name
 		}

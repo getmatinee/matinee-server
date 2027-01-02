@@ -41,10 +41,12 @@ func TestErrorCodesExistInCatalog(t *testing.T) {
 		ErrPasswordTooShort, ErrPasswordTooLong, ErrEmailInvalid, ErrMailNotConfigured, ErrResetLinkInvalid,
 		ErrDirectoryAccount, ErrDirectoryUnavailable, ErrDirectoryConflict, ErrDirectoryLocalAccount, ErrSSOLocked, ErrSSOTicketInvalid,
 		ErrStoppedByAdmin, ErrKidsWrongPIN, ErrPluginScopeConsent, ErrStreamLimitReached, ErrFileMissing,
+		ErrFileUnreadable, ErrFileDamaged, ErrStorageFull, ErrStorageOffline, ErrTranscodeFailed, ErrServerBusy,
 		ErrProfilePINRequired, ErrProfileWrongPIN, ErrFileNameInvalid, ErrFileNameTaken, ErrLibraryFolder, ErrFolderReadOnly,
 	}
 	// These live beside the strings the clients already show for the same situation
-	shown := map[string]bool{ErrStoppedByAdmin: true, ErrKidsWrongPIN: true, ErrPluginScopeConsent: true, ErrStreamLimitReached: true, ErrFileMissing: true}
+	shown := map[string]bool{ErrStoppedByAdmin: true, ErrKidsWrongPIN: true, ErrPluginScopeConsent: true, ErrStreamLimitReached: true, ErrFileMissing: true,
+		ErrFileUnreadable: true, ErrFileDamaged: true, ErrStorageFull: true, ErrStorageOffline: true, ErrTranscodeFailed: true, ErrServerBusy: true}
 	for _, code := range codes {
 		if !strings.HasPrefix(code, "errors.") && !shown[code] {
 			t.Errorf("%q does not live in the errors namespace", code)

@@ -202,6 +202,7 @@ func (s *Server) getTVSeries(c *gin.Context) {
 	}
 	payload.Media = m
 	payload.Series = series
+	payload.Series.RootPath = shownFolder(c, series.RootPath)
 	payload.Genres = s.mediaGenres(mediaID)
 
 	_, direction := episodeOrder(m.NewestFirst)
@@ -223,12 +224,13 @@ func (s *Server) getTVSeries(c *gin.Context) {
 			if airDate.Valid {
 				season.AirDate = &airDate.Time
 			}
+			season.FolderPath = shownFolder(c, season.FolderPath)
 
 			episodesRows, err := s.db.Query(tvEpisodesBySeasonQuery+direction, season.ID)
 			seasonPayload := seasonPayload{TVSeason: season}
 			if err == nil {
 				for episodesRows.Next() {
-					episode, err := s.scanEpisodeRow(episodesRows)
+					episode, err := s.scanEpisodeRow(c, episodesRows)
 					if err != nil {
 						continue
 					}
@@ -301,6 +303,7 @@ func (s *Server) getTVSeasons(c *gin.Context) {
 		if airDate.Valid {
 			season.AirDate = &airDate.Time
 		}
+		season.FolderPath = shownFolder(c, season.FolderPath)
 		seasons = append(seasons, season)
 	}
 	if err := rows.Err(); err != nil {
@@ -356,7 +359,7 @@ func (s *Server) getTVEpisodes(c *gin.Context) {
 
 	var episodes []models.TVEpisode
 	for rows.Next() {
-		episode, err := s.scanEpisodeRow(rows)
+		episode, err := s.scanEpisodeRow(c, rows)
 		if err != nil {
 			continue
 		}
@@ -380,7 +383,7 @@ const tvEpisodesBySeasonQuery = `
 	WHERE te.season_id = $1 ORDER BY te.episode_number `
 
 // Scans one row selected with tvEpisodesBySeasonQuery and resolves the file's audio and subtitle tracks
-func (s *Server) scanEpisodeRow(rows *sql.Rows) (models.TVEpisode, error) {
+func (s *Server) scanEpisodeRow(c *gin.Context, rows *sql.Rows) (models.TVEpisode, error) {
 	var episode models.TVEpisode
 	var airDate sql.NullTime
 	var duration sql.NullInt32
@@ -404,8 +407,8 @@ func (s *Server) scanEpisodeRow(rows *sql.Rows) (models.TVEpisode, error) {
 		value := int(duration.Int32)
 		episode.DurationMinutes = &value
 	}
-	if filePath.Valid {
-		episode.FilePath = trimmedStringPtr(filePath.String)
+	if filePath.Valid && filePath.String != "" {
+		episode.FilePath = trimmedStringPtr(shownPath(c, filePath.String))
 	}
 	if mediaFileID.Valid {
 		if parsed, err := uuid.Parse(mediaFileID.String); err == nil {

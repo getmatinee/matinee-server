@@ -172,6 +172,10 @@ type rawSideData struct {
 }
 
 func Probe(ctx context.Context, ffprobePath, filePath string) (*MediaInfo, error) {
+	return probeAs(ctx, ffprobePath, filePath, ffmpegrun.Playback)
+}
+
+func probeAs(ctx context.Context, ffprobePath, filePath string, class ffmpegrun.WorkClass) (*MediaInfo, error) {
 	args := []string{
 		"-v", "error",
 		"-print_format", "json",
@@ -181,7 +185,7 @@ func Probe(ctx context.Context, ffprobePath, filePath string) (*MediaInfo, error
 		filePath,
 	}
 
-	out, err := ffmpegrun.Output(ctx, ffprobeBin(ffprobePath), args, ffmpegrun.Playback)
+	out, err := ffmpegrun.Output(ctx, ffprobeBin(ffprobePath), args, class)
 	if err != nil {
 		return nil, err
 	}

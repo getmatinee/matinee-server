@@ -38,6 +38,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 )
 
 type Server struct {
@@ -48,6 +49,8 @@ type Server struct {
 	discovery           *discovery.Announcer
 	listenPort          atomic.Int32
 	vanishedFiles       sync.Map
+	fileOpens           singleflight.Group
+	lookupPause         lookupPause
 	metadataSettings    settingCache[models.MetadataSettings]
 	transcodingSettings settingCache[models.TranscodingSettings]
 	scannerSettings     settingCache[models.ScannerSettings]
@@ -239,7 +242,7 @@ func NewServer(cfg *config.Config, db *sql.DB) *Server {
 		_ = server.flushPlayEvents(server.bgCtx())
 	})
 	server.startBandwidthPersistence()
-	for _, job := range periodicJobs {
+	for _, job := range scheduledJobs() {
 		server.startPeriodicJob(job)
 	}
 	server.startProblemChecks()

@@ -35,6 +35,8 @@ const (
 	Preview
 	// Seek previews an admin lets compete with everything else for the CPU
 	PreviewNormal
+	// Probes of library scans, which come by the thousand and must never fill the slots a viewer waits for
+	Scan
 )
 
 const maxPendingHelpers = 64
@@ -43,10 +45,12 @@ var foreground = workgroup.NewLimiter(max(1, min(3, runtime.NumCPU()/2)))
 var background = workgroup.NewLimiter(1)
 var downloads = workgroup.NewLimiter(max(1, min(3, runtime.NumCPU()/2)-1))
 var previews = workgroup.NewLimiter(1)
+var scans = workgroup.NewLimiter(max(1, min(4, runtime.NumCPU()/2)))
 var foregroundQueue = make(chan struct{}, maxPendingHelpers)
 var backgroundQueue = make(chan struct{}, maxPendingHelpers)
 var downloadQueue = make(chan struct{}, maxPendingHelpers)
 var previewQueue = make(chan struct{}, maxPendingHelpers)
+var scanQueue = make(chan struct{}, maxPendingHelpers)
 
 var lowerPriority = procprio.Lower
 
@@ -170,6 +174,8 @@ func run(ctx context.Context, bin string, args []string, class WorkClass, stdout
 		limiter, queue = downloads, downloadQueue
 	case Preview, PreviewNormal:
 		limiter, queue = previews, previewQueue
+	case Scan:
+		limiter, queue = scans, scanQueue
 	default:
 		return fmt.Errorf("unknown process work class %d", class)
 	}

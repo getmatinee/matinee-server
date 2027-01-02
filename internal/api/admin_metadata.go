@@ -1068,7 +1068,7 @@ func (s *Server) addAlbumImages(ctx context.Context, set *metadata.ImageSet, med
 		}
 	}
 	if mediaType == "music" && artist != "" {
-		if details := fetcher.ArtistDetails(artist); details != nil && details.Fanart != nil {
+		if details, _ := fetcher.ArtistDetails(artist); details != nil && details.Fanart != nil {
 			set.Backdrops = append(set.Backdrops, metadata.ImageCandidate{URL: *details.Fanart})
 		}
 	}

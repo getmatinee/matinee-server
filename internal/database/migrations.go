@@ -9,6 +9,7 @@ package database
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -103,6 +104,11 @@ func upgradeSchema(db *sql.DB, steps []schemaStep, latest int) error {
 	if current > latest {
 		return fmt.Errorf("the database is at schema version %d, newer than this server supports (%d)", current, latest)
 	}
+	if current < latest {
+		if err := copyBeforeUpgrade(db, current); err != nil {
+			return err
+		}
+	}
 	for _, step := range steps {
 		if step.version <= current {
 			continue
@@ -118,6 +124,19 @@ func upgradeSchema(db *sql.DB, steps []schemaStep, latest int) error {
 		}
 		log.Printf("Database schema upgraded to version %d", step.version)
 	}
+	return nil
+}
+
+// Older servers refuse an upgraded database, so the copy is the only way back to one
+func copyBeforeUpgrade(db *sql.DB, version int) error {
+	written, err := backupBeforeUpgrade(db, version)
+	if errors.Is(err, ErrNoDatabaseFile) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the database needs an upgrade and could not be copied first, so nothing was changed: %w", err)
+	}
+	log.Printf("Database copied to %s before the schema upgrade", written.Path)
 	return nil
 }
 

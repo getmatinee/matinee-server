@@ -302,7 +302,7 @@ func (s *Server) pregenFile(ctx context.Context, baseDir string, target pregenTa
 	fullPath := mediapath.Resolve(s.config.MediaPath, target.path)
 	duration := target.duration
 	if duration <= 0 {
-		info, err := transcode.ProbeCached(ctx, transcode.FFprobeBin, fullPath)
+		info, err := transcode.ProbeInBackground(ctx, transcode.FFprobeBin, fullPath)
 		if err != nil {
 			return pregenResult{target: target, err: err}
 		}

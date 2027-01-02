@@ -227,3 +227,27 @@ func TestAssetRouteChecksTheDeepestLibraryFolder(t *testing.T) {
 		t.Errorf("artwork only the ungranted outer library holds answered %d", code)
 	}
 }
+
+// Pages keep picture addresses longer than the token in them lives
+func TestAnExpiredPictureTokenFallsBackToTheSignIn(t *testing.T) {
+	f, _, _ := newAssetFixture(t)
+	status := func(query, header string) int {
+		request := httptest.NewRequest(http.MethodGet, "/api/assets?path="+url.QueryEscape("Movies/Film (2020)/poster.jpg")+"&token="+url.QueryEscape(query), nil)
+		if header != "" {
+			request.Header.Set("Authorization", "Bearer "+header)
+		}
+		recorder := httptest.NewRecorder()
+		f.server.router.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	valid := f.assetToken(t, f.viewerToken)
+	if code := status("expired", valid); code != http.StatusOK {
+		t.Errorf("an old address with a current sign-in answered %d", code)
+	}
+	if code := status(valid, "expired"); code != http.StatusOK {
+		t.Errorf("a current address with an old header answered %d", code)
+	}
+	if code := status("expired", "expired"); code != http.StatusUnauthorized {
+		t.Errorf("two unusable tokens answered %d", code)
+	}
+}

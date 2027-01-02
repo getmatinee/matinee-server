@@ -421,8 +421,11 @@ func (s *Server) getPerson(c *gin.Context) {
 		return
 	}
 	// The first open asks the provider once, later opens read what it stored until the lookup is due again
-	if !known && tmdbID.Valid {
+	if !known && tmdbID.Valid && !s.lookupPause.active() {
 		if err := s.fetchPersonDetails(c.Request.Context(), personID, tmdbID.Int64); err != nil {
+			if errors.Is(err, errLookupUnanswered) {
+				s.lookupPause.start()
+			}
 			s.logDebug("person details for %s not fetched: %v", personID, err)
 		}
 		details, _, _ = s.loadPersonDetails(c.Request.Context(), personID)

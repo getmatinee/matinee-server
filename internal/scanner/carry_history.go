@@ -731,7 +731,7 @@ func episodeSlotsFromPath(rel string) (int, []int, bool) {
 	season, ok := seasonFromEpisodeFilename(base)
 	if !ok {
 		directory := filepath.Base(filepath.Dir(rel))
-		if !isSpecialsDirName(directory) && !seasonDirPattern.MatchString(directory) && !shortSeasonPattern.MatchString(strings.TrimSpace(directory)) {
+		if !isSeasonDirName(directory) {
 			return 0, nil, false
 		}
 		season = parseSeasonNumber(directory)

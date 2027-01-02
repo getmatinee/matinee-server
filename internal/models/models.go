@@ -352,6 +352,9 @@ type JobsSettings struct {
 	LyricsFetchIntervalHours        int    `json:"lyrics_fetch_interval_hours"`
 	MaintenanceEnabled              *bool  `json:"maintenance_enabled"`
 	MaintenanceIntervalHours        int    `json:"maintenance_interval_hours"`
+	DatabaseBackupEnabled           *bool  `json:"database_backup_enabled"`
+	DatabaseBackupIntervalHours     int    `json:"database_backup_interval_hours"`
+	DatabaseBackupKeep              int    `json:"database_backup_keep"`
 }
 
 type EmailSettings struct {

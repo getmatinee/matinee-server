@@ -252,7 +252,7 @@ func copyTable(source *sql.Tx, target *sql.DB, table string, boolCols map[string
 		}
 		if err := rows.Scan(scans...); err != nil {
 			_ = tx.Rollback()
-			return copied, err
+			return copied, fmt.Errorf("row %d: %w", copied+1, err)
 		}
 		// PostgreSQL byte slices hold text because the catalog has no binary columns
 		for i, v := range values {
@@ -267,7 +267,7 @@ func copyTable(source *sql.Tx, target *sql.DB, table string, boolCols map[string
 		}
 		if _, err := tx.Exec(insert, values...); err != nil {
 			_ = tx.Rollback()
-			return copied, err
+			return copied, fmt.Errorf("row %d with %s %v: %w", copied+1, columns[0], values[0], err)
 		}
 		copied++
 		if copied%migrateBatchRows == 0 {

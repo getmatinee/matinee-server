@@ -12,6 +12,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/getmatinee/matinee-server/internal/ffmpegrun"
 )
 
 // Validated against size and mtime so a replaced file is re-probed, and concurrent callers share one ffprobe
@@ -44,6 +46,15 @@ var globalProbeCache = &probeCache{
 
 // The result is shared between callers, so treat it as read-only
 func ProbeCached(ctx context.Context, ffprobePath, filePath string) (*MediaInfo, error) {
+	return probeCached(ctx, ffprobePath, filePath, ffmpegrun.Playback)
+}
+
+// For scans and sweeps, which wait for each other instead of for viewers
+func ProbeInBackground(ctx context.Context, ffprobePath, filePath string) (*MediaInfo, error) {
+	return probeCached(ctx, ffprobePath, filePath, ffmpegrun.Scan)
+}
+
+func probeCached(ctx context.Context, ffprobePath, filePath string, class ffmpegrun.WorkClass) (*MediaInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -71,7 +82,7 @@ func ProbeCached(ctx context.Context, ffprobePath, filePath string) (*MediaInfo,
 		go func() {
 			defer renderGate.Leave()
 			defer cancel()
-			info, err := Probe(probeCtx, ffprobePath, filePath)
+			info, err := probeAs(probeCtx, ffprobePath, filePath, class)
 			c.mu.Lock()
 			if c.inflight[filePath] == call {
 				delete(c.inflight, filePath)

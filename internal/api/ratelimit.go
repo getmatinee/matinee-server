@@ -79,6 +79,12 @@ func (r *rateLimiter) exhausted(key string) bool {
 	return ok && time.Since(b.windowStart) < r.window && b.count >= r.max
 }
 
+func (r *rateLimiter) forget(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.buckets, key)
+}
+
 var (
 	loginLimiter = newRateLimiter(10, time.Minute)
 	totpLimiter  = newRateLimiter(5, time.Minute)

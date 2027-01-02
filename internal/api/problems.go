@@ -26,6 +26,7 @@ const (
 	problemKindDataDir        = "data_dir"
 	problemKindEmail          = "email"
 	problemKindLibraryWatch   = "library_watch"
+	problemKindDatabaseBackup = "database_backup"
 )
 
 // Kind names the settings page that fixes it, and Log is the English server log line the banner never shows

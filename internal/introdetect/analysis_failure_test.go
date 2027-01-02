@@ -9,10 +9,12 @@ package introdetect
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -99,5 +101,40 @@ esac
 	results, err = AnalyzeSeason(context.Background(), cfg, eps)
 	if err == nil || results[0].Complete || results[0].Failure == "" || !results[1].Complete || results[1].Intro == nil {
 		t.Fatalf("failed episode lost healthy results or retry eligibility: %+v, %v", results, err)
+	}
+}
+
+func TestAStalledFileIsRecordedWhileTheSeasonGoesOn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	probe, ffmpeg := filepath.Join(dir, "probe"), filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '{\"chapters\":[],\"streams\":[{\"codec_type\":\"audio\"}]}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\ncase \"$*\" in *stalled*) exec sleep 60 ;; esac\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previous := fileTimeout
+	fileTimeout = 2 * time.Second
+	t.Cleanup(func() { fileTimeout = previous })
+	cfg := DefaultConfig()
+	cfg.FFmpegBin, cfg.FFprobeBin = ffmpeg, probe
+	eps := []Episode{{MediaFileID: uuid.New(), Path: "stalled.mkv", Duration: 1200}, {MediaFileID: uuid.New(), Path: "healthy.mkv", Duration: 1200}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	results, err := AnalyzeSeason(ctx, cfg, eps)
+	if ctx.Err() != nil {
+		t.Fatal("the stalled file used up the time of the season")
+	}
+	if err == nil || results[0].Complete || results[0].Failure == "" {
+		t.Errorf("stalled file = %+v, error %v, want a recorded failure", results[0], err)
+	}
+	if !results[1].Complete {
+		t.Errorf("the healthy episode was left open: %+v", results[1])
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Error("the failure reads as an expired season, which stops the sweep")
 	}
 }

@@ -348,7 +348,7 @@ func (r *Scanner) syncExtras(ctx context.Context, mediaID uuid.UUID, found []fou
 		}
 		var duration, width, height sql.NullInt32
 		probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		if probed, err := transcode.ProbeCached(probeCtx, transcode.FFprobeBin, extra.path); err == nil {
+		if probed, err := transcode.ProbeInBackground(probeCtx, transcode.FFprobeBin, extra.path); err == nil {
 			if probed.Duration > 0 {
 				duration = sql.NullInt32{Int32: int32(probed.Duration), Valid: true}
 			}

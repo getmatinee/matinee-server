@@ -37,6 +37,7 @@ func TestASidecarReadsWhateverEncodingItWasSavedIn(t *testing.T) {
 		{"UTF-8 behind a byte order mark", append([]byte{0xEF, 0xBB, 0xBF}, []byte(`<?xml version="1.0" encoding="utf-8"?>`+movie)...)},
 		{"declared ISO-8859-1", []byte(`<?xml version="1.0" encoding="ISO-8859-1" standalone="yes"?>` + latin1)},
 		{"declared Windows-1252", []byte(`<?xml version='1.0' encoding='windows-1252'?>` + latin1)},
+		{"UTF-8 bytes under an ISO-8859-1 declaration", []byte(`<?xml version="1.0" encoding="ISO-8859-1"?>` + movie)},
 		{"Windows bytes that state no encoding", []byte(latin1)},
 		{"Windows bytes under a UTF-8 declaration", []byte(`<?xml version="1.0" encoding="UTF-8"?>` + latin1)},
 		{"UTF-16 with its byte order mark", utf16LE(`<?xml version="1.0" encoding="UTF-16"?>` + movie)},

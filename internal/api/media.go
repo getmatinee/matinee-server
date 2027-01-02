@@ -456,6 +456,7 @@ func (s *Server) getMedia(c *gin.Context) {
 			v := albumGain.Float64
 			f.ReplayGainAlbum = &v
 		}
+		f.FilePath = shownPath(c, f.FilePath)
 		m.Files = append(m.Files, f)
 	}
 	_ = rows.Err()

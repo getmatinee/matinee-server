@@ -54,7 +54,11 @@ func nfoUTF8(data []byte) []byte {
 		data = append(append([]byte(nil), m[1]...), data[len(m[0]):]...)
 	}
 	table, declared := nfoCharmaps[charset]
-	if !declared && !utf8.Valid(data) {
+	// Tools that write UTF-8 under an old declaration are common, while Windows-1252 text is next to never valid UTF-8
+	if utf8.Valid(data) {
+		return data
+	}
+	if !declared {
 		table, declared = charmap.Windows1252, true
 	}
 	if declared {

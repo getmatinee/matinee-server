@@ -23,6 +23,7 @@ import (
 	"github.com/getmatinee/matinee-server/internal/models"
 	"github.com/getmatinee/matinee-server/internal/plugins"
 	"github.com/google/uuid"
+	"golang.org/x/text/unicode/norm"
 )
 
 func isDir(path string) bool {
@@ -160,7 +161,7 @@ func SourceTitle(library *models.Library, path, kind string) string {
 
 func guessTitleFromFilename(name string) string {
 	ext := filepath.Ext(name)
-	raw := strings.TrimSuffix(name, ext)
+	raw := norm.NFC.String(strings.TrimSuffix(name, ext))
 
 	clean, year := metadata.ParseReleaseName(raw)
 	if clean != "" {

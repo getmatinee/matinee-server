@@ -10,6 +10,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/getmatinee/matinee-server/internal/scanner"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func newFileBrowserTestServer(t *testing.T) (*Server, string) {
@@ -156,6 +158,42 @@ func TestFileDeleteTakesTheDirectoryPasswordOfADirectoryAdmin(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("the file survived the delete: %v", err)
+	}
+}
+
+// Deleting the folder of a library would take every title in it, so only what is inside can go
+func TestDeletingTheFolderOfALibraryIsRefused(t *testing.T) {
+	f := newAuthzFixture(t)
+	root := t.TempDir()
+	f.server.config.MediaPath = root
+	library := f.seedLibrary(t, true)
+	f.exec(`INSERT INTO library_paths (library_id, path) VALUES ($1, '/video/movies')`, library)
+	for _, folder := range []string{"video/movies/Heat (1995)", "loose"} {
+		if err := os.MkdirAll(filepath.Join(root, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("admin-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, f.admin, string(hash))
+	for _, c := range []struct {
+		path   string
+		status int
+	}{
+		{"video/movies", http.StatusConflict},
+		{"video", http.StatusConflict},
+		{"video/movies/Heat (1995)", http.StatusOK},
+		{"loose", http.StatusOK},
+	} {
+		rec := f.do(t, http.MethodDelete, "/api/admin/files", fmt.Sprintf(`{"path":%q,"password":"admin-pass"}`, c.path), f.adminToken, false)
+		if rec.Code != c.status {
+			t.Errorf("deleting %s answered %d, want %d: %s", c.path, rec.Code, c.status, rec.Body)
+		}
+		if _, err := os.Stat(filepath.Join(root, c.path)); (err == nil) != (c.status == http.StatusConflict) {
+			t.Errorf("after deleting %s: %v", c.path, err)
+		}
 	}
 }
 

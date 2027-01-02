@@ -407,6 +407,9 @@ var (
 	errRegistrationPINWrong       = errors.New("wrong PIN")
 )
 
+// Counts wrong codes per session for the day a session lasts at most, since a guesser can spread its attempts over many addresses
+var registrationPINFailures = newRateLimiter(5, 24*time.Hour)
+
 // Sessions that only validated the secret have no PIN yet, so they count as invalid rather than a wrong guess
 func (s *Server) verifyRegistrationSessionPIN(sessionID uuid.UUID, pin string) error {
 	var pinHash sql.NullString
@@ -420,10 +423,12 @@ func (s *Server) verifyRegistrationSessionPIN(sessionID uuid.UUID, pin string) e
 	if err != nil {
 		return err
 	}
-	if !pinHash.Valid || time.Now().After(expires) {
+	// Another mail brings another code, so the count belongs to the code and not to the session
+	if !pinHash.Valid || time.Now().After(expires) || registrationPINFailures.exhausted(pinHash.String) {
 		return errRegistrationSessionInvalid
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(pinHash.String), []byte(pin)); err != nil {
+		registrationPINFailures.allow(pinHash.String)
 		return errRegistrationPINWrong
 	}
 	// Another start may have swapped the address while the comparison ran

@@ -17,13 +17,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // TheAudioDB portraits are a few hundred pixels, so anything near this is not one
 const maxArtistImageBytes = 5 << 20
 
 func ArtistKey(name string) string {
-	return strings.ToLower(strings.TrimSpace(name))
+	return strings.ToLower(norm.NFC.String(strings.TrimSpace(name)))
 }
 
 // Where an artist's portrait is cached. The key is hashed because a name may carry a slash or a dot

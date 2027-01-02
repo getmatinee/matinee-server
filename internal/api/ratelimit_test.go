@@ -8,6 +8,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -316,5 +317,75 @@ func TestAnUnknownLoginNameTakesAsLongAsAWrongPassword(t *testing.T) {
 	known, unknown := fastest("authz-"+f.viewer.String()), fastest("nobody")
 	if unknown < known/2 {
 		t.Errorf("an unknown name answers after %v and a known one after %v", unknown, known)
+	}
+}
+
+func TestTheRightPasswordEndsTheCountOfWrongOnes(t *testing.T) {
+	f := newAuthzFixture(t)
+	resetLoginLimiter()
+	t.Cleanup(resetLoginLimiter)
+	hash, err := bcrypt.GenerateFromPassword([]byte("right-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, f.viewer, string(hash))
+	attempts := 0
+	login := func(password string) int {
+		attempts++
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, "authz-"+f.viewer.String(), password)))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4000", attempts)
+		recorder := httptest.NewRecorder()
+		f.server.router.ServeHTTP(recorder, req)
+		return recorder.Code
+	}
+	for round := range 3 {
+		for range passwordFailures.max - 1 {
+			if code := login("wrong"); code != http.StatusUnauthorized {
+				t.Fatalf("round %d: a wrong password answered %d", round+1, code)
+			}
+		}
+		if code := login("right-password"); code != http.StatusOK {
+			t.Fatalf("round %d: the right password answered %d", round+1, code)
+		}
+	}
+	for range passwordFailures.max - 1 {
+		_ = f.server.verifyAccountPassword(f.viewer, "wrong")
+	}
+	if err := f.server.verifyAccountPassword(f.viewer, "right-password"); err != nil {
+		t.Fatalf("confirming with the right password = %v", err)
+	}
+	for range passwordFailures.max {
+		if err := f.server.verifyAccountPassword(f.viewer, "wrong"); !errors.Is(err, errWrongPassword) {
+			t.Fatalf("a wrong password afterwards = %v, want a fresh count", err)
+		}
+	}
+}
+
+// One household behind one address renews many sessions in the same minute
+func TestOnlyRefusedRefreshesCountAsAttempts(t *testing.T) {
+	f := newAuthzFixture(t)
+	resetLoginLimiter()
+	t.Cleanup(resetLoginLimiter)
+	refresh := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/refresh", strings.NewReader(fmt.Sprintf(`{"refresh_token":%q}`, token)))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.200:4000"
+		recorder := httptest.NewRecorder()
+		f.server.router.ServeHTTP(recorder, req)
+		return recorder
+	}
+	for n := range 2 * loginLimiter.max {
+		if got := refresh(newRefreshToken(t, f)); got.Code != http.StatusOK {
+			t.Fatalf("valid refresh %d answered %d: %s", n+1, got.Code, got.Body)
+		}
+	}
+	for n := range loginLimiter.max {
+		if got := refresh(fmt.Sprintf("%sguess-%d", refreshTokenPrefix, n)); got.Code != http.StatusUnauthorized {
+			t.Fatalf("guess %d answered %d", n+1, got.Code)
+		}
+	}
+	if got := refresh(refreshTokenPrefix + "one-more"); got.Code != http.StatusTooManyRequests {
+		t.Errorf("a guess past the limit answered %d", got.Code)
 	}
 }

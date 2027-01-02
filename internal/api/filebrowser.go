@@ -517,6 +517,19 @@ func (s *Server) libraryRootedIn(folder string) (string, error) {
 	return found, rows.Err()
 }
 
+// Answers the request when a library names this folder or one below it
+func (s *Server) refusedLibraryFolder(c *gin.Context, folder string) bool {
+	library, err := s.libraryRootedIn(folder)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load libraries"})
+		return true
+	}
+	if library != "" {
+		jsonError(c, http.StatusConflict, ErrLibraryFolder, fmt.Sprintf("The folder belongs to the library %q", library))
+	}
+	return library != ""
+}
+
 // The rename of a cataloged file or folder is followed by a scan, which keeps the watch history on the new path
 func (s *Server) renameFile(c *gin.Context) {
 	userID, ok := s.currentUserID(c)
@@ -554,16 +567,8 @@ func (s *Server) renameFile(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
 		return
 	}
-	if info.IsDir() {
-		library, err := s.libraryRootedIn(target)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load libraries"})
-			return
-		}
-		if library != "" {
-			jsonError(c, http.StatusConflict, ErrLibraryFolder, fmt.Sprintf("The folder belongs to the library %q", library))
-			return
-		}
+	if info.IsDir() && s.refusedLibraryFolder(c, target) {
+		return
 	}
 
 	renamed := filepath.Join(filepath.Dir(target), name)
@@ -674,6 +679,9 @@ func (s *Server) deleteFile(c *gin.Context) {
 	}
 
 	if info.IsDir() {
+		if s.refusedLibraryFolder(c, target) {
+			return
+		}
 		err = os.RemoveAll(target)
 	} else {
 		err = os.Remove(target)

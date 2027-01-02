@@ -30,6 +30,8 @@ func defaultJobsSettings() models.JobsSettings {
 		IntroDetectIntervalHours:       24,
 		LyricsFetchIntervalHours:       24,
 		MaintenanceIntervalHours:       24,
+		DatabaseBackupIntervalHours:    24,
+		DatabaseBackupKeep:             7,
 	}
 }
 
@@ -54,6 +56,8 @@ func normalizeJobsSettings(settings models.JobsSettings) models.JobsSettings {
 	settings.IntroDetectIntervalHours = clampIntDefault(settings.IntroDetectIntervalHours, 24, 720)
 	settings.LyricsFetchIntervalHours = clampIntDefault(settings.LyricsFetchIntervalHours, 24, 720)
 	settings.MaintenanceIntervalHours = clampIntDefault(settings.MaintenanceIntervalHours, 24, 720)
+	settings.DatabaseBackupIntervalHours = clampIntDefault(settings.DatabaseBackupIntervalHours, 24, 720)
+	settings.DatabaseBackupKeep = clampIntDefault(settings.DatabaseBackupKeep, 7, 60)
 	return settings
 }
 
@@ -79,6 +83,9 @@ func (s *Server) updateJobsSettingsHandler(c *gin.Context) {
 	}
 	settings := s.currentJobsSettings()
 	s.stampJobActivations(prev, settings)
+	if !databaseBackupEnabled(settings) {
+		s.replaceProblems(problemKindDatabaseBackup, nil)
+	}
 	s.notifySchedules()
 	s.startBackground(s.checkTrickplayCapacity)
 	c.JSON(http.StatusOK, settings)

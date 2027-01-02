@@ -9,6 +9,7 @@ package config
 import (
 	"errors"
 	"log"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -57,7 +58,7 @@ var insecureSecrets = map[string]bool{
 }
 
 func Load() (*Config, error) {
-	secret := getEnv("JWT_SECRET", "")
+	secret := os.Getenv("JWT_SECRET")
 	if len(secret) < 32 || strings.TrimSpace(secret) != secret || insecureSecrets[secret] {
 		return nil, errors.New("JWT_SECRET must contain at least 32 bytes, without surrounding whitespace or a placeholder value. Generate one with openssl rand -hex 32")
 	}
@@ -81,7 +82,7 @@ func Load() (*Config, error) {
 		TranscodeMaxJobs:           clampInt(getEnvAsInt("TRANSCODE_MAX_JOBS", 0), 0, 64),
 		TranscodeFFmpegThreads:     clampInt(getEnvAsInt("FFMPEG_THREADS", 0), 0, 64),
 		TranscodeMaxLiveWriters:    clampInt(getEnvAsInt("TRANSCODE_MAX_LIVE_WRITERS", 0), 0, 256),
-		TranscodeHWProbe:           !strings.EqualFold(strings.TrimSpace(os.Getenv("TRANSCODE_HW_PROBE")), "off"),
+		TranscodeHWProbe:           getEnvAsBool("TRANSCODE_HW_PROBE", true),
 		TranscodeAheadHigh:         clampInt(getEnvAsInt("TRANSCODE_AHEAD_HIGH", 0), 0, 256),
 		TranscodeAheadLow:          clampInt(getEnvAsInt("TRANSCODE_AHEAD_LOW", 0), 0, 256),
 		TranscodeSeekThreshold:     clampInt(getEnvAsInt("TRANSCODE_SEEK_THRESHOLD", 0), 0, 512),
@@ -127,13 +128,26 @@ func parseTrustedProxies(raw string) []string {
 	return proxies
 }
 
+// Env files written on Windows or by hand often end a value with a space or a carriage return
+func readEnv(key string) string {
+	return strings.TrimSpace(os.Getenv(key))
+}
+
+func warnIgnored(key, value, expected string) {
+	log.Printf("WARNING: %s is set to %q, which is not %s. The default is used.", key, value, expected)
+}
+
 func getEnvAsInt(key string, defaultValue int) int {
-	if value := os.Getenv(key); value != "" {
-		if parsed, err := strconv.Atoi(value); err == nil {
-			return parsed
-		}
+	value := readEnv(key)
+	if value == "" {
+		return defaultValue
 	}
-	return defaultValue
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		warnIgnored(key, value, "a whole number")
+		return defaultValue
+	}
+	return parsed
 }
 
 func clampInt(v, min, max int) int {
@@ -147,35 +161,39 @@ func clampInt(v, min, max int) int {
 }
 
 func getEnvAsFloat(key string, defaultValue float64) float64 {
-	if value := os.Getenv(key); value != "" {
-		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 {
-			return parsed
-		}
+	value := readEnv(key)
+	if value == "" {
+		return defaultValue
 	}
-	return defaultValue
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || !(parsed > 0) || math.IsInf(parsed, 0) {
+		warnIgnored(key, value, "a number above 0")
+		return defaultValue
+	}
+	return parsed
 }
 
 func getEnv(key, defaultValue string) string {
-	if value := os.Getenv(key); value != "" {
+	if value := readEnv(key); value != "" {
 		return value
 	}
 	return defaultValue
 }
 
 func getEnvAsBool(key string, defaultValue bool) bool {
-	val := os.Getenv(key)
-	if val == "" {
+	value := readEnv(key)
+	switch strings.ToLower(value) {
+	case "":
 		return defaultValue
-	}
-	if parsed, err := strconv.ParseBool(val); err == nil {
-		return parsed
-	}
-	switch strings.ToLower(val) {
 	case "on", "yes", "y":
 		return true
 	case "off", "no", "n":
 		return false
-	default:
+	}
+	parsed, err := strconv.ParseBool(strings.ToLower(value))
+	if err != nil {
+		warnIgnored(key, value, "on or off")
 		return defaultValue
 	}
+	return parsed
 }

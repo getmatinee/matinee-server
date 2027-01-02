@@ -8,6 +8,9 @@
 package config
 
 import (
+	"bytes"
+	"log"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -232,5 +235,43 @@ func TestLoadKeepsDownloadSlotsBetweenOneAndEight(t *testing.T) {
 				t.Errorf("slots = %d video, %d audio, want %d and %d", cfg.DownloadMaxConcurrent, cfg.DownloadAudioMaxConcurrent, tc.wantVideo, tc.wantAudio)
 			}
 		})
+	}
+}
+
+func TestEnvironmentValuesAreTrimmedAndUnknownOnesReported(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Setenv("JWT_SECRET", strings.Repeat("s", 40))
+	t.Setenv("MEDIA_PATH", "/srv/media \r")
+	t.Setenv("JOB_WORKERS", " 5 ")
+	t.Setenv("HLS_CACHE_MAX_GB", "25\r")
+	t.Setenv("DEBUG", "Yes ")
+	t.Setenv("TRANSCODE_HW_PROBE", "false")
+	t.Setenv("TRANSCODE_LIVE_REMUX", "maybe")
+	t.Setenv("FFMPEG_THREADS", "four")
+	t.Setenv("DOWNLOAD_CACHE_MAX_GB", "0")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MediaPath != "/srv/media" || cfg.JobWorkers != 5 || cfg.HLSCacheMaxGB != 25 || !cfg.Debug {
+		t.Errorf("values with a space behind them were read as %q, %d, %v, %v", cfg.MediaPath, cfg.JobWorkers, cfg.HLSCacheMaxGB, cfg.Debug)
+	}
+	if cfg.TranscodeHWProbe {
+		t.Error("TRANSCODE_HW_PROBE=false left the probe on")
+	}
+	if cfg.TranscodeLiveRemux || cfg.TranscodeFFmpegThreads != 0 || cfg.DownloadCacheMaxGB != 20 {
+		t.Error("an unknown value did not leave the default")
+	}
+	for _, name := range []string{"TRANSCODE_LIVE_REMUX", "FFMPEG_THREADS", "DOWNLOAD_CACHE_MAX_GB"} {
+		if !strings.Contains(logged.String(), name) {
+			t.Errorf("nothing in the log says that the value of %s is ignored", name)
+		}
+	}
+	for _, name := range []string{"JOB_WORKERS", "DEBUG", "TRANSCODE_HW_PROBE", "JWT_SECRET"} {
+		if strings.Contains(logged.String(), name) {
+			t.Errorf("a usable value of %s was reported", name)
+		}
 	}
 }

@@ -10,8 +10,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -60,9 +62,9 @@ func TestArtistLookupsRunOnlyForAVisibleArtist(t *testing.T) {
 	f := newAuthzFixture(t)
 	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM artists`) })
 	var calls atomic.Int32
-	interceptEnrichment(t, func(*http.Request) (*http.Response, error) {
+	interceptEnrichment(t, func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		return nil, errors.New("provider offline in tests")
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"artists":null}`)), Request: req}, nil
 	})
 	album := func(granted bool, artist string) {
 		library := f.seedLibrary(t, granted)
@@ -98,5 +100,35 @@ func TestArtistLookupsRunOnlyForAVisibleArtist(t *testing.T) {
 		if (rows == 1) != tc.stored {
 			t.Errorf("%s left %d artists rows after %d provider calls, want stored %v", tc.name, rows, calls.Load(), tc.stored)
 		}
+	}
+}
+
+func TestAnArtistPageOpenedOfflineStoresNothing(t *testing.T) {
+	f := newAuthzFixture(t)
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM artists`) })
+	library := f.seedLibrary(t, true)
+	f.exec(`UPDATE libraries SET library_type = 'music' WHERE id = $1`, library)
+	media := f.seedMedia(t, library, "music")
+	f.exec(`UPDATE media SET album_artist = 'Offline Band' WHERE id = $1`, media)
+	f.seedFile(t, media, 1)
+	var calls atomic.Int32
+	interceptEnrichment(t, func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("dial tcp: no such host")
+	})
+	open := func() {
+		if recorder := f.do(t, http.MethodGet, "/api/music/artist?name=Offline+Band", "", f.viewerToken, false); recorder.Code != http.StatusOK {
+			t.Fatalf("the page answered %d: %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	open()
+	var rows int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM artists`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("%d artists stored without an answer, which hides them for a month: %v", rows, err)
+	}
+	first := calls.Load()
+	open()
+	if first == 0 || calls.Load() != first {
+		t.Errorf("requests = %d, then %d, want the second open to wait for no timeout", first, calls.Load())
 	}
 }

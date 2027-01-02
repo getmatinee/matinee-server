@@ -48,6 +48,9 @@ const (
 	ErrStreamLimitReached    = "player.streamLimitReached"
 	ErrFileMissing           = "detailCommon.fileMissing"
 	ErrFileUnreadable        = "player.fileUnreadable"
+	ErrFileDamaged           = "player.fileDamaged"
+	ErrStorageFull           = "player.storageFull"
+	ErrStorageOffline        = "player.storageOffline"
 	ErrTranscodeFailed       = "player.transcodeFailed"
 	ErrServerBusy            = "player.serverBusy"
 )

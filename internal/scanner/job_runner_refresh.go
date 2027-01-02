@@ -506,8 +506,7 @@ func (r *Scanner) backfillAlbumBackdrops(ctx context.Context, library *models.Li
 			}
 		}
 		if fanartAllowed && item.mediaType == "music" && item.artist != "" {
-			details := fetcher.ArtistDetails(item.artist)
-			if details != nil && details.Fanart != nil {
+			if details, _ := fetcher.ArtistDetails(item.artist); details != nil && details.Fanart != nil {
 				if _, err := apply.DownloadAndSetBackdrop(item.mediaID, mediaDir, fullPath, details.Fanart); err == nil {
 					filled++
 					continue
@@ -553,7 +552,7 @@ func (r *Scanner) fillLibraryArtists(ctx context.Context, library *models.Librar
 		return
 	}
 	sidecars := r.artistSidecars(library)
-	stored := 0
+	stored, silent := 0, 0
 	for _, name := range artists {
 		if ctx.Err() != nil {
 			return
@@ -561,7 +560,24 @@ func (r *Scanner) fillLibraryArtists(ctx context.Context, library *models.Librar
 		if metadata.IsVariousArtists(name) {
 			continue
 		}
-		if err := metadata.StoreArtist(ctx, r.deps.DB, r.deps.Config.MetadataCachePath, name, language, fetcher.ArtistDetails(name), sidecars); err != nil {
+		if silent >= metadata.UnansweredLimit {
+			if err := metadata.SyncArtistSidecars(ctx, r.deps.DB, name, sidecars); err != nil {
+				logf.Warnf("Could not read the artist folder of %s: %v", name, err)
+			}
+			continue
+		}
+		details, err := fetcher.ArtistDetails(name)
+		if err != nil {
+			if silent++; silent == metadata.UnansweredLimit {
+				logf.Warnf("The artist provider gives no answer, the remaining artists wait for the next run: %v", err)
+			}
+			if err := metadata.SyncArtistSidecars(ctx, r.deps.DB, name, sidecars); err != nil {
+				logf.Warnf("Could not read the artist folder of %s: %v", name, err)
+			}
+			continue
+		}
+		silent = 0
+		if err := metadata.StoreArtist(ctx, r.deps.DB, r.deps.Config.MetadataCachePath, name, language, details, sidecars); err != nil {
 			logf.Warnf("Could not store the details of %s: %v", name, err)
 			continue
 		}

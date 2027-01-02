@@ -8,6 +8,7 @@
 package metadata
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -64,12 +65,43 @@ func TestAnArtistAProviderCouldNotAnswerForIsAskedAgain(t *testing.T) {
 	t.Cleanup(resume)
 	f := &MetadataFetcher{audiodb: &AudioDBProvider{APIKey: "test", client: srv.Client(), baseURL: srv.URL}}
 	f.settings.Providers.AudioDBAPIKey = "test-" + srv.URL
-	if details := f.ArtistDetails("Rammstein"); details != nil {
-		t.Fatalf("a refused request answered %+v", details)
+	if details, err := f.ArtistDetails("Rammstein"); details != nil || err == nil {
+		t.Fatalf("a refused request answered %+v without an error", details)
 	}
 	resume()
 	f.audiodb = audioDBArtistServer(t, "")
-	if details := f.ArtistDetails("Rammstein"); details == nil {
+	if details, err := f.ArtistDetails("Rammstein"); details == nil || err != nil {
 		t.Error("the refusal was remembered as an unknown artist")
+	}
+}
+
+// Names typed on a Mac arrive with the accent as a letter of its own
+func TestSplitAccentsNameTheSameTitleAndArtist(t *testing.T) {
+	split, whole := "Ame\u0301lie", "Am\u00e9lie"
+	if normalizeTitle(split) != normalizeTitle(whole) {
+		t.Errorf("titles compare as %q and %q", normalizeTitle(split), normalizeTitle(whole))
+	}
+	if ArtistKey(split) != ArtistKey(whole) {
+		t.Errorf("artists are stored as %q and %q", ArtistKey(split), ArtistKey(whole))
+	}
+}
+
+func TestOnlyAnAnswerAboutTheItemDecidesAboutIt(t *testing.T) {
+	cases := map[string]struct {
+		err        error
+		unanswered bool
+	}{
+		"no error":                {nil, false},
+		"an unknown entry":        {&httpStatusError{Status: http.StatusNotFound}, false},
+		"a broken entry":          {&httpStatusError{Status: http.StatusInternalServerError}, false},
+		"no connection":           {errors.New("dial tcp: no such host"), true},
+		"a refused key":           {&httpStatusError{Status: http.StatusUnauthorized}, true},
+		"a busy provider":         {&httpStatusError{Status: http.StatusTooManyRequests}, true},
+		"a provider that is down": {&httpStatusError{Status: http.StatusBadGateway}, true},
+	}
+	for name, c := range cases {
+		if got := Unanswered(c.err); got != c.unanswered {
+			t.Errorf("%s: unanswered = %v, want %v", name, got, c.unanswered)
+		}
 	}
 }

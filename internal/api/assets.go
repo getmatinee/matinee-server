@@ -108,15 +108,17 @@ func (s *Server) serveArtwork(c *gin.Context, path string) {
 }
 
 func (s *Server) authorizeAssetRequest(c *gin.Context) (assetViewer, bool) {
-	tokenString := bearerToken(c)
-	if tokenString == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token required"})
-		return assetViewer{}, false
+	// Addresses saved by a page outlive their token, while the header carries the current sign-in
+	refusal := "Token required"
+	for _, token := range []string{c.Query("token"), authorizationToken(c)} {
+		if token == "" {
+			continue
+		}
+		if viewer, ok := s.assetBearerViewer(token); ok {
+			return viewer, true
+		}
+		refusal = "Invalid token"
 	}
-	viewer, ok := s.assetBearerViewer(tokenString)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
-		return assetViewer{}, false
-	}
-	return viewer, true
+	c.JSON(http.StatusUnauthorized, gin.H{"error": refusal})
+	return assetViewer{}, false
 }

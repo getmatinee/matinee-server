@@ -45,6 +45,23 @@ func TestParseEpisodeNumbers(t *testing.T) {
 		{"Show.S00E00.Pilot.mkv", []int{0}},
 		{"Show.S00E00E01.mkv", []int{0, 1}},
 		{"Show.0x00.mkv", []int{0}},
+		{"Show.2024.03.15.Guest.mkv", []int{315}},
+		{"Show - 2024-03-15 - 24 Guests.mkv", []int{315}},
+		{"Show 2024-12-01.mkv", []int{1201}},
+		{"Show S03E07 2024-03-15.mkv", []int{7}},
+		{"Episode 4.mkv", []int{4}},
+		{"Show - Folge 12 - 24 Stunden.mkv", []int{12}},
+		{"Lo show - Episodio 3.mkv", []int{3}},
+		{"Season 2/04 - Title.mkv", []int{4}},
+		{"Show/Season 2/04.mkv", []int{4}},
+		{"Show/Staffel 2/04 - 24 Hours.mkv", []int{4}},
+		{"Show/Season 1/01-02.mkv", []int{1, 2}},
+		{"Show/Specials/03. Making of.mkv", []int{3}},
+		{"Show/Season 1/2019 - Review.mkv", nil},
+		{"Show/Season 1/1080p.mkv", nil},
+		{"24/Season 1/24 - 05.mkv", []int{5}},
+		{"4 Blocks (2017)/Season 1/4 Blocks - 03.mkv", []int{3}},
+		{"Show/04 - Title.mkv", nil},
 	}
 	for _, c := range cases {
 		got := parseEpisodeNumbers(nil, c.filename)
@@ -104,6 +121,8 @@ func TestSeasonFromEpisodeFilename(t *testing.T) {
 		{"Show.S01E05.mkv", 1, true},
 		{"Show.1x05.mkv", 1, true},
 		{"Show.S00E01.Special.mkv", 0, true},
+		{"Show.2024.03.15.Guest.mkv", 2024, true},
+		{"Show.S03E07.2024.03.15.mkv", 3, true},
 		{"Some.Movie.2019.mkv", 0, false},
 		{"Show.mkv", 0, false},
 	}
@@ -247,5 +266,21 @@ func TestASidecarWithSeveralEpisodesNamesEachOfThem(t *testing.T) {
 	}
 	if doc := episodeDocFor(metas[:1], 3); doc == nil || doc.Title != "Part one" {
 		t.Error("a sidecar with one document describes every episode of its file")
+	}
+}
+
+func TestEpisodeTitleLeavesOutTheNumber(t *testing.T) {
+	for _, c := range []struct{ path, want string }{
+		{"Show/Season 2/04 - The Title.mkv", "The Title"},
+		{"Show/Season 2/04 - 24 Hours.mkv", "24 Hours"},
+		{"Show/Season 2024/Show - 2024-03-15 - Guest Name.mkv", "Guest Name"},
+		{"Show/Season 2024/Show 2024-03-15.mkv", "2024-03-15"},
+		{"Show/Season 2/Show - S02E04 - The Title.mkv", "The Title"},
+		{"Show/04 - The Title.mkv", "04 - The Title"},
+		{"Show/Season 3/Show.S03E07.2024.03.15.mkv", ""},
+	} {
+		if got := episodeTitleFromFile("Show", c.path); got != c.want {
+			t.Errorf("%s is titled %q, want %q", c.path, got, c.want)
+		}
 	}
 }

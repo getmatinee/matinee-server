@@ -35,6 +35,8 @@ var seasonDirPattern = regexp.MustCompile(`(?i)(` + mediatype.SeasonWordPattern 
 var shortSeasonPattern = regexp.MustCompile(`(?i)^s\d{1,4}$`)
 var multiEpisodeTailPattern = regexp.MustCompile(`(?i)^(?:[\s._-]*e|-)(\d{1,4})`)
 var errNoEpisodeNumber = errors.New("no episode number in filename")
+var episodeWordPattern = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:episode|épisode|episodio|folge)[\s._-]*(\d{1,4})(?:[^\d]|$)`)
+var leadingEpisodePattern = regexp.MustCompile(`^(\d{1,4})(?:[\s._-]|$)`)
 var episodeOnlyPattern = regexp.MustCompile(`(?i)(?:\bep?\.?\s*|[\-_]\s*)(\d{1,4})(?:\b|[\s._\-])`)
 
 func (r *Scanner) scanTVLibrary(ctx context.Context, library *models.Library, logf jobLogger, report progressReporter) error {
@@ -639,7 +641,7 @@ func (r *Scanner) processTVEpisode(ctx context.Context, library *models.Library,
 		}
 	}
 
-	fileTitle := metadata.SanitizeEpisodeTitle(showTitle, strings.TrimSuffix(filepath.Base(episodePath), filepath.Ext(episodePath)))
+	fileTitle := episodeTitleFromFile(showTitle, episodePath)
 
 	kf, wasKnown := known[relativeFilePath]
 	settled := wasKnown && kf.probed && statErr == nil && kf.unchanged(fileInfo.Size(), fileInfo.ModTime().Unix())
@@ -699,6 +701,9 @@ func (r *Scanner) processTVEpisode(ctx context.Context, library *models.Library,
 			thumbURL = r.deps.AssetURLFromPath(filepath.Dir(episodePath), meta.Thumb)
 			airDate = metadata.ParseReleaseDate(meta.Aired)
 			durationMinutes = parseIntSafe(meta.Runtime)
+		}
+		if day, ok := metadata.FilenameAirDate(filepath.Base(episodePath)); ok && airDate == nil {
+			airDate = &day
 		}
 		title := firstNonEmpty(statedTitle, fileTitle)
 		var episodeID uuid.UUID
@@ -1036,6 +1041,9 @@ func seasonFromEpisodeFilename(name string) (int, bool) {
 	if matches := metadata.AltSeasonEpisodePattern.FindStringSubmatch(name); len(matches) == 3 {
 		return parseIntSafe(matches[1]), true
 	}
+	if day, ok := metadata.FilenameAirDate(name); ok {
+		return day.Year(), true
+	}
 	return 0, false
 }
 
@@ -1113,31 +1121,25 @@ func mergeEpisodeNumbers(fromName []int, stated int) []int {
 	return []int{stated}
 }
 
-// Episode zero is a real number here, because specials are filed as S00E00
+// Episode zero is a real number here, because specials are filed as S00E00. A daily show counts month and day as one number
 func filenameEpisodeNumbers(filename string) []int {
 	base := filepath.Base(filename)
 	if loc := metadata.SeasonEpisodePattern.FindStringSubmatchIndex(base); loc != nil {
-		first := parseIntSafe(base[loc[4]:loc[5]])
-		episodes := []int{first}
-		prev := first
-		pos := loc[1]
-		for {
-			m := multiEpisodeTailPattern.FindStringSubmatchIndex(base[pos:])
-			if m == nil {
-				break
-			}
-			n := parseIntSafe(base[pos+m[2] : pos+m[3]])
-			if n <= prev || n > prev+maxEpisodeSpan {
-				break
-			}
-			episodes = append(episodes, n)
-			prev = n
-			pos += m[1]
-		}
-		return episodes
+		return episodesFrom(base, loc[4], loc[5], loc[1])
 	}
 	if matches := metadata.AltSeasonEpisodePattern.FindStringSubmatch(base); len(matches) == 3 {
 		return []int{parseIntSafe(matches[2])}
+	}
+	if day, ok := metadata.FilenameAirDate(base); ok {
+		return []int{int(day.Month())*100 + day.Day()}
+	}
+	if matches := episodeWordPattern.FindStringSubmatch(base); matches != nil {
+		if n := parseIntSafe(matches[1]); n > 0 {
+			return []int{n}
+		}
+	}
+	if end := leadingEpisodeEnd(filename); end > 0 {
+		return episodesFrom(base, 0, end, end)
 	}
 	if matches := episodeOnlyPattern.FindStringSubmatch(base); len(matches) == 2 {
 		if n := parseIntSafe(matches[1]); n > 0 {
@@ -1145,6 +1147,60 @@ func filenameEpisodeNumbers(filename string) []int {
 		}
 	}
 	return nil
+}
+
+// The episode at start and the ones the name adds behind tail, as in S01E01-E03
+func episodesFrom(base string, start, end, tail int) []int {
+	prev := parseIntSafe(base[start:end])
+	episodes := []int{prev}
+	for {
+		m := multiEpisodeTailPattern.FindStringSubmatchIndex(base[tail:])
+		if m == nil {
+			return episodes
+		}
+		n := parseIntSafe(base[tail+m[2] : tail+m[3]])
+		if n <= prev || n > prev+maxEpisodeSpan {
+			return episodes
+		}
+		episodes = append(episodes, n)
+		prev = n
+		tail += m[1]
+	}
+}
+
+// Where the number ends that a file in a season folder starts with. A year is none, and neither is the start of a show named 24
+func leadingEpisodeEnd(path string) int {
+	matches := leadingEpisodePattern.FindStringSubmatch(stemOf(path))
+	if matches == nil || !isSeasonDirName(filepath.Base(filepath.Dir(path))) {
+		return 0
+	}
+	n := parseIntSafe(matches[1])
+	if n == 0 || (n >= 1900 && n < 2100) {
+		return 0
+	}
+	show := leadingEpisodePattern.FindStringSubmatch(filepath.Base(filepath.Dir(filepath.Dir(path))))
+	if show != nil && parseIntSafe(show[1]) == n {
+		return 0
+	}
+	return len(matches[1])
+}
+
+func stemOf(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+func isSeasonDirName(name string) bool {
+	return isSpecialsDirName(name) || seasonDirPattern.MatchString(name) || shortSeasonPattern.MatchString(strings.TrimSpace(name))
+}
+
+// The title a filename leaves once the show and the number are taken off
+func episodeTitleFromFile(showTitle, path string) string {
+	stem := stemOf(path)
+	title := metadata.SanitizeEpisodeTitle(showTitle, stem[leadingEpisodeEnd(path):])
+	if day, ok := metadata.FilenameAirDate(stem); ok && title == "" {
+		return day.Format("2006-01-02")
+	}
+	return title
 }
 
 func parseBoolString(value string) bool {

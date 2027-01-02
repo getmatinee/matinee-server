@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -286,9 +287,12 @@ type volumeState struct {
 // One problem per volume however many data directories share it, named after the first of them
 func (s *Server) diskSpaceProblems(ctx context.Context) []Problem {
 	active := map[string]bool{}
+	byPath := map[string]Problem{}
 	for _, p := range s.keepProblems(problemKindDiskSpace) {
 		active[p.ID] = true
+		byPath[p.Params["path"]] = p
 	}
+	var unanswered []Problem
 	var problems []Problem
 	seen := map[string]bool{}
 	for _, d := range s.dataDirs() {
@@ -296,7 +300,14 @@ func (s *Server) diskSpaceProblems(ctx context.Context) []Problem {
 			usage, err := volumeUsage(d.path)
 			return volumeState{usage: usage, err: err}
 		})
-		if !answered || state.err != nil || seen[state.usage.Volume] {
+		if !answered || state.err != nil {
+			// Full disks are often too busy to answer, which must not take their warning away
+			if p, ok := byPath[d.path]; ok {
+				unanswered = append(unanswered, p)
+			}
+			continue
+		}
+		if seen[state.usage.Volume] {
 			continue
 		}
 		seen[state.usage.Volume] = true
@@ -317,6 +328,11 @@ func (s *Server) diskSpaceProblems(ctx context.Context) []Problem {
 			},
 			Log: fmt.Sprintf("Only %.1f GiB of %.1f GiB are free on the volume holding %s", float64(state.usage.Free)/float64(gib), float64(state.usage.Total)/float64(gib), d.path),
 		})
+	}
+	for _, p := range unanswered {
+		if !seen[strings.TrimPrefix(p.ID, "disk_space:")] {
+			problems = append(problems, p)
+		}
 	}
 	return problems
 }

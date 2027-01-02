@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -70,6 +71,9 @@ func (s *Server) listLibraries(c *gin.Context) {
 			continue
 		}
 		lib.PluginActive = s.pluginFills(lib)
+		if !isAdminContext(c) {
+			hideLibrarySettings(lib)
+		}
 		libraries = append(libraries, *lib)
 	}
 	if err := rows.Err(); err != nil {
@@ -162,7 +166,26 @@ func (s *Server) getLibrary(c *gin.Context) {
 		return
 	}
 
+	if !isAdminContext(c) {
+		hideLibrarySettings(lib)
+	}
 	c.JSON(http.StatusOK, lib)
+}
+
+// Switches of a library that the clients of ordinary accounts act on
+var viewerLibrarySettings = []string{"show_in_continue", "show_recently_added", "group_book_series"}
+
+// Folders, provider choices and scan settings concern only who administers the server
+func hideLibrarySettings(library *models.Library) {
+	shown := map[string]any{}
+	for _, key := range viewerLibrarySettings {
+		if value, ok := library.AdvancedSettings[key]; ok {
+			shown[key] = value
+		}
+	}
+	library.AdvancedSettings = shown
+	library.Paths = []models.LibraryPath{}
+	library.Scanner, library.MetadataSettings, library.CreatedBy = "", nil, nil
 }
 
 func (s *Server) reorderLibraries(c *gin.Context) {
@@ -235,6 +258,7 @@ func (s *Server) createLibrary(c *gin.Context) {
 		req.Scanner = "matinee-default"
 	}
 
+	req.Paths = s.distinctPaths(req.Paths)
 	if missing := s.missingFolder(nil, req.Paths); missing != "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("The folder %s does not exist", missing)})
 		return
@@ -250,7 +274,13 @@ func (s *Server) createLibrary(c *gin.Context) {
 	advancedJSON := mapToJSON(req.AdvancedSettings)
 	metadataJSON := metadataSettingsToJSON(req.MetadataSettings)
 
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not create library"})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
 		INSERT INTO libraries (id, name, library_type, language, scanner, advanced_settings, metadata_settings, created_by, sort_order)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM libraries))
 	`, libraryID, req.Name, req.LibraryType, req.Language, req.Scanner, advancedJSON, metadataJSON, nullableUUID(userID))
@@ -261,10 +291,14 @@ func (s *Server) createLibrary(c *gin.Context) {
 	}
 
 	if req.Paths != nil {
-		if err := s.replaceLibraryPaths(libraryID, req.Paths); err != nil {
+		if err := replaceLibraryPaths(tx, libraryID, req.Paths); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not save paths"})
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not create library"})
+		return
 	}
 
 	s.reloadWatches()
@@ -308,6 +342,7 @@ func (s *Server) updateLibrary(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "library_type cannot be changed"})
 		return
 	}
+	req.Paths = s.distinctPaths(req.Paths)
 	if missing := s.missingFolder(old.Paths, req.Paths); missing != "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("The folder %s does not exist", missing)})
 		return
@@ -323,7 +358,13 @@ func (s *Server) updateLibrary(c *gin.Context) {
 	advancedJSON := mapToJSON(req.AdvancedSettings)
 	metadataJSON := metadataSettingsToJSON(req.MetadataSettings)
 
-	_, err = s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not update library"})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
 		UPDATE libraries SET name = $1, language = $2, scanner = $3,
 		advanced_settings = $4, metadata_settings = $5, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $6
@@ -335,13 +376,17 @@ func (s *Server) updateLibrary(c *gin.Context) {
 	}
 
 	if req.Paths != nil {
-		if pathRemoved(old.Paths, req.Paths) {
-			s.cancelLibraryJobs(id)
-		}
-		if err := s.replaceLibraryPaths(id, req.Paths); err != nil {
+		if err := replaceLibraryPaths(tx, id, req.Paths); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not save paths"})
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not update library"})
+		return
+	}
+	if req.Paths != nil && s.pathRemoved(old.Paths, req.Paths) {
+		s.cancelLibraryJobs(id)
 	}
 
 	if libraryTrickplayEnabled(old.LibraryType, old.AdvancedSettings) && !libraryTrickplayEnabled(old.LibraryType, req.AdvancedSettings) {
@@ -349,7 +394,7 @@ func (s *Server) updateLibrary(c *gin.Context) {
 	}
 
 	scannerChanged := old.Scanner != req.Scanner
-	pathsChanged := req.Paths != nil && !samePathSet(old.Paths, req.Paths)
+	pathsChanged := req.Paths != nil && !s.samePathSet(old.Paths, req.Paths)
 	if scannerChanged || pathsChanged {
 		if _, _, err := s.jobs.EnqueueScan(s.bgCtx(), id, scanner.ScanRequest{Source: "library_update"}); err != nil {
 			s.logDebug("updateLibrary: failed to enqueue scan for %s: %v", id, err)
@@ -361,41 +406,51 @@ func (s *Server) updateLibrary(c *gin.Context) {
 	c.JSON(http.StatusOK, lib)
 }
 
-// Ignores order and empty entries
-func pathSet(paths []string) map[string]struct{} {
+// Folders under their full path, so "movies", "/movies/" and the path below the media root count as the same one
+func (s *Server) pathSet(paths []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			set[trimmed] = struct{}{}
+	for _, path := range paths {
+		if trimmed := strings.TrimSpace(path); trimmed != "" {
+			set[mediapath.Resolve(s.config.MediaPath, trimmed)] = struct{}{}
 		}
 	}
 	return set
 }
 
-func storedPathSet(paths []models.LibraryPath) map[string]struct{} {
+// Keeps nil apart from empty, since a request without folders leaves the stored ones alone
+func (s *Server) distinctPaths(paths []string) []string {
+	if paths == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	distinct := []string{}
+	for _, path := range paths {
+		trimmed := strings.TrimSpace(path)
+		full := mediapath.Resolve(s.config.MediaPath, trimmed)
+		if trimmed == "" || seen[full] {
+			continue
+		}
+		seen[full] = true
+		distinct = append(distinct, trimmed)
+	}
+	return distinct
+}
+
+func (s *Server) storedPathSet(paths []models.LibraryPath) map[string]struct{} {
 	plain := make([]string, len(paths))
 	for i, p := range paths {
 		plain[i] = p.Path
 	}
-	return pathSet(plain)
+	return s.pathSet(plain)
 }
 
-func samePathSet(old []models.LibraryPath, next []string) bool {
-	oldSet, nextSet := storedPathSet(old), pathSet(next)
-	if len(oldSet) != len(nextSet) {
-		return false
-	}
-	for p := range nextSet {
-		if _, ok := oldSet[p]; !ok {
-			return false
-		}
-	}
-	return true
+func (s *Server) samePathSet(old []models.LibraryPath, next []string) bool {
+	return maps.Equal(s.storedPathSet(old), s.pathSet(next))
 }
 
-func pathRemoved(old []models.LibraryPath, next []string) bool {
-	nextSet := pathSet(next)
-	for p := range storedPathSet(old) {
+func (s *Server) pathRemoved(old []models.LibraryPath, next []string) bool {
+	nextSet := s.pathSet(next)
+	for p := range s.storedPathSet(old) {
 		if _, ok := nextSet[p]; !ok {
 			return true
 		}
@@ -511,13 +566,13 @@ func (s *Server) removeLibraryTrickplay(libraryID uuid.UUID) {
 
 // The first folder in next that is new and not there. One the library already has stays, since its storage may only be offline
 func (s *Server) missingFolder(old []models.LibraryPath, next []string) string {
-	known := storedPathSet(old)
+	known := s.storedPathSet(old)
 	for _, path := range next {
-		path = strings.TrimSpace(path)
-		if _, ok := known[path]; ok || path == "" {
+		full := mediapath.Resolve(s.config.MediaPath, path)
+		if _, ok := known[full]; ok {
 			continue
 		}
-		if info, err := os.Stat(mediapath.Resolve(s.config.MediaPath, path)); err != nil || !info.IsDir() {
+		if info, err := os.Stat(full); err != nil || !info.IsDir() {
 			return path
 		}
 	}
@@ -553,9 +608,6 @@ func (s *Server) libraryPathConflict(libraryID uuid.UUID, paths []string) (strin
 		return "", err
 	}
 	for _, path := range paths {
-		if strings.TrimSpace(path) == "" {
-			continue
-		}
 		wanted := mediapath.Resolve(s.config.MediaPath, path)
 		for _, other := range others {
 			existing := mediapath.Resolve(s.config.MediaPath, other.path)
@@ -567,36 +619,16 @@ func (s *Server) libraryPathConflict(libraryID uuid.UUID, paths []string) (strin
 	return "", nil
 }
 
-func (s *Server) replaceLibraryPaths(libraryID uuid.UUID, paths []string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
+func replaceLibraryPaths(tx *sql.Tx, libraryID uuid.UUID, paths []string) error {
 	if _, err := tx.Exec("DELETE FROM library_paths WHERE library_id = $1", libraryID); err != nil {
 		return err
 	}
-
-	stmt, err := tx.Prepare("INSERT INTO library_paths (id, library_id, path, priority) VALUES ($1,$2,$3,$4)")
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-
-	priority := 0
-	for _, path := range paths {
-		cleaned := strings.TrimSpace(path)
-		if cleaned == "" {
-			continue
-		}
-		if _, err := stmt.Exec(uuid.New(), libraryID, cleaned, priority); err != nil {
+	for priority, path := range paths {
+		if _, err := tx.Exec("INSERT INTO library_paths (id, library_id, path, priority) VALUES ($1,$2,$3,$4)", uuid.New(), libraryID, path, priority); err != nil {
 			return err
 		}
-		priority++
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 func (s *Server) enqueueLibraryScan(c *gin.Context) {

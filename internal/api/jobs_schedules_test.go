@@ -144,7 +144,7 @@ func TestEveryScheduledJobIsListedStampedAndRunnable(t *testing.T) {
 	all := func(enabled *bool) models.JobsSettings {
 		js := defaultJobsSettings()
 		js.CastSyncEnabled, js.CertificationSyncEnabled, js.IntroDetectEnabled = enabled, enabled, enabled
-		js.LyricsFetchEnabled, js.MaintenanceEnabled = enabled, enabled
+		js.LyricsFetchEnabled, js.MaintenanceEnabled, js.DatabaseBackupEnabled = enabled, enabled, enabled
 		js.TrickplayPregenEnabled = *enabled
 		return js
 	}
@@ -155,6 +155,9 @@ func TestEveryScheduledJobIsListedStampedAndRunnable(t *testing.T) {
 		listed = append(listed, schedule.ID)
 	}
 	want := []string{"auto_scan", "cast_sync", "certification_sync", "trickplay_pregen", "intro_detect", "lyrics_fetch", "maintenance"}
+	if usesSQLite() {
+		want = append(want, databaseBackupJob)
+	}
 	if !slices.Equal(listed, want) {
 		t.Fatalf("schedules = %v, want %v", listed, want)
 	}

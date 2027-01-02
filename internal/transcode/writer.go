@@ -12,9 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,7 +47,12 @@ const (
 	exitGrace = 3 * time.Second
 	// Attempts at one position before the source counts as broken
 	maxLaunchFailures = 3
+	// The prune may have made room by then
+	storageFullRetry = 10 * time.Second
 )
+
+// Shorter than the 90 seconds after which the players give up, and longer than any source a viewer could follow needs for one segment
+var stuckAfter = 75 * time.Second
 
 // Long enough for a sleeping disk, and short enough to leave the software encoder time within one segment wait
 var hwFirstOutput = 15 * time.Second
@@ -57,12 +65,34 @@ var ErrSegmentTimeout = errors.New("the segment was not produced in time")
 
 var errHWSilent = errors.New("the hardware encoder produced nothing in time")
 
+var errStuck = errors.New("no encoder produced the segment in time")
+
+// The cache volume has no room left for the segment
+var ErrStorageFull = errors.New("no space left for the conversion")
+
+// Encoders hand over the reason as text, in the words of the system they run on
+func storageFull(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return slices.ContainsFunc([]string{"no space left on device", "disk quota exceeded", "not enough space on the disk"}, func(reason string) bool {
+		return strings.Contains(text, reason)
+	})
+}
+
 // Software encoders exit on their own errors, so only a GPU plan is watched
 func (p videoEncodePlan) guard() ffmpegrun.Guard {
 	if !p.hardware {
 		return ffmpegrun.Guard{}
 	}
 	return ffmpegrun.Guard{StopOn: noHWDecoderLine, MaxRun: hwFirstOutput}
+}
+
+// Players ask again after every timeout, so one wait spans their requests and ends when they stay away
+type segmentWait struct {
+	since time.Time
+	asked time.Time
 }
 
 type variantWriter struct {
@@ -90,6 +120,7 @@ type variantWriter struct {
 	lastArgs        []string
 	lastUse         time.Time
 	waiters         int
+	waits           map[int]segmentWait
 	lastLaunch      time.Time
 	paceAt          time.Time
 	paceProduced    int
@@ -170,7 +201,15 @@ func (w *variantWriter) ensureSegment(ctx context.Context, segIdx int) (string, 
 		// Waiting requests keep their writer in use, or the idle reaper stops the writer they wait for
 		w.mu.Lock()
 		w.lastUse = time.Now()
+		stuck := w.waitedLocked(segIdx) > stuckAfter
+		if stuck {
+			w.stopLocked()
+			delete(w.waits, segIdx)
+		}
 		w.mu.Unlock()
+		if stuck {
+			return "", fmt.Errorf("%s segment %d: %w: %w", w.label(), segIdx, ErrTranscodeFailed, errStuck)
+		}
 		if err := w.ensureRunningFor(segIdx); err != nil {
 			return "", err
 		}
@@ -189,6 +228,22 @@ func (w *variantWriter) ensureSegment(ctx context.Context, segIdx int) (string, 
 			return "", fmt.Errorf("%s segment %d: %w", w.label(), segIdx, ErrSegmentTimeout)
 		}
 	}
+}
+
+// How long players have been asking for a segment that no encoder produced
+func (w *variantWriter) waitedLocked(segIdx int) time.Duration {
+	now := time.Now()
+	maps.DeleteFunc(w.waits, func(_ int, wait segmentWait) bool { return now.Sub(wait.asked) > SegmentWaitTimeout/2 })
+	wait, ok := w.waits[segIdx]
+	if !ok {
+		wait.since = now
+		if w.waits == nil {
+			w.waits = map[int]segmentWait{}
+		}
+	}
+	wait.asked = now
+	w.waits[segIdx] = wait
+	return now.Sub(wait.since)
 }
 
 // Retiring the unread rendition before launching its replacement leaves spare capacity for other sessions
@@ -234,6 +289,13 @@ func (w *variantWriter) releaseUnusedSibling(ctx context.Context) error {
 	return nil
 }
 
+func (w *variantWriter) pastEndError() error {
+	if w.audio != nil {
+		return ErrSegmentPastEnd
+	}
+	return w.sess.pastEndError()
+}
+
 func (w *variantWriter) ensureRunningFor(segIdx int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -254,7 +316,7 @@ func (w *variantWriter) ensureRunningFor(segIdx int) error {
 		if w.audio == nil && !w.sess.Remux {
 			w.sess.capVideoSegments(w.produced + 1)
 		}
-		return fmt.Errorf("%s segment %d: %w", w.label(), segIdx, ErrSegmentPastEnd)
+		return fmt.Errorf("%s segment %d: %w", w.label(), segIdx, w.pastEndError())
 	}
 
 	// Failed launches fall back to software and back off, with no landing so a broken file is not amplified
@@ -264,9 +326,13 @@ func (w *variantWriter) ensureRunningFor(segIdx int) error {
 			if w.audio == nil && !w.sess.Remux {
 				w.sess.capVideoSegments(w.startSeg)
 			}
-			return fmt.Errorf("%s segment %d: %w: %w", w.label(), segIdx, ErrSegmentPastEnd, w.lastErr)
+			return fmt.Errorf("%s segment %d: %w: %w", w.label(), segIdx, w.pastEndError(), w.lastErr)
 		}
-		if w.usedHW {
+		// Neither another encoder nor another attempt finds room, while a later request may
+		if storageFull(w.lastErr) && time.Since(w.lastLaunch) < storageFullRetry {
+			return fmt.Errorf("%s segment %d: %w: %w", w.label(), segIdx, ErrStorageFull, w.lastErr)
+		}
+		if w.usedHW && !storageFull(w.lastErr) {
 			w.sess.noteHWFailure(segIdx, w.lastErr, w.lastArgs, w.upload)
 			return w.launchLocked(segIdx)
 		}
@@ -295,7 +361,7 @@ func (w *variantWriter) runLanding(segIdx int) {
 	cancel()
 	w.mu.Lock()
 	delete(w.landingInFlight, segIdx)
-	if err != nil && !fileNonEmpty(w.segmentPath(segIdx)) && segIdx < w.sess.videoSegmentCount() && (!w.running || w.startSeg > segIdx) {
+	if err != nil && !storageFull(err) && !fileNonEmpty(w.segmentPath(segIdx)) && segIdx < w.sess.videoSegmentCount() && (!w.running || w.startSeg > segIdx) {
 		_ = w.launchLocked(segIdx)
 	}
 	w.mu.Unlock()

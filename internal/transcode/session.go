@@ -24,6 +24,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/getmatinee/matinee-server/internal/ffmpegrun"
 	"github.com/getmatinee/matinee-server/internal/fsdiag"
@@ -76,6 +78,7 @@ type Manager struct {
 	mu            sync.Mutex
 	sessions      map[string]*Session
 	removed       map[string]time.Time
+	damaged       map[string]sourceDamage
 	noDecoder     sync.Map
 	closed        bool
 
@@ -376,9 +379,9 @@ func (m *Manager) ResurrectSession(ctx context.Context, id string, opts SessionO
 		sess.Touch()
 		return sess, nil
 	}
-	_, removed := m.removed[id]
+	at, removed := m.removed[id]
 	m.mu.Unlock()
-	if removed {
+	if removed && time.Since(at) <= removedSessionMemory {
 		return nil, ErrSessionClosed
 	}
 
@@ -451,6 +454,9 @@ func (m *Manager) buildSession(ctx context.Context, id string, opts SessionOptio
 		lastAccess:      time.Now(),
 	}
 	sess.ctx, sess.cancel = context.WithCancel(m.ctx)
+	if stamp, err := renderSource(opts.InputPath); err == nil {
+		sess.sourceStamp = stamp
+	}
 	sess.SegmentCount = max(int(math.Ceil(info.Duration/segmentDuration)), 1)
 	srcBitrate := video.BitRate
 	if srcBitrate <= 0 {
@@ -487,7 +493,10 @@ func (m *Manager) buildSession(ctx context.Context, id string, opts SessionOptio
 	for i, a := range sess.Audios {
 		audioIndexes[i] = a.StreamIndex
 	}
-	if ends, ok := probeTrackEnds(ctx, ffprobePath, opts.InputPath, info.Duration, segmentDuration, video.Index, audioIndexes); ok {
+	if ends, ok := probeTrackEnds(ctx, ffprobePath, opts.InputPath, info.Duration, segmentDuration, video.Index, audioIndexes); ok && ends.breakOff(info) {
+		// The playlist keeps its stated length, so a player runs into the damage instead of taking it for the end
+		m.noteDamage(opts.InputPath, sess.sourceStamp, ends.videoLastPTS)
+	} else if ok {
 		sess.videoLastPTS, sess.audioLastPTS, sess.audioEnd = ends.videoLastPTS, ends.audioLastPTS, ends.audioEnd
 	}
 
@@ -587,20 +596,28 @@ func (m *Manager) ActiveSessionCount(within time.Duration) int {
 const removedSessionMemory = 10 * time.Minute
 
 func (m *Manager) Remove(id string) {
+	now := time.Now()
+	m.mu.Lock()
+	if _, ok := m.sessions[id]; ok {
+		maps.DeleteFunc(m.removed, func(_ string, at time.Time) bool { return now.Sub(at) > removedSessionMemory })
+		if m.removed == nil {
+			m.removed = map[string]time.Time{}
+		}
+		m.removed[id] = now
+	}
+	m.mu.Unlock()
+	m.release(id)
+}
+
+// Leaves the id free, so a player that comes back after a long pause gets the session rebuilt under the same URL
+func (m *Manager) release(id string) {
 	m.mu.Lock()
 	sess, ok := m.sessions[id]
+	delete(m.sessions, id)
+	m.mu.Unlock()
 	if !ok {
-		m.mu.Unlock()
 		return
 	}
-	delete(m.sessions, id)
-	now := time.Now()
-	maps.DeleteFunc(m.removed, func(_ string, at time.Time) bool { return now.Sub(at) > removedSessionMemory })
-	if m.removed == nil {
-		m.removed = map[string]time.Time{}
-	}
-	m.removed[id] = now
-	m.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), sessionDrainTimeout)
 	defer cancel()
@@ -728,7 +745,7 @@ func (m *Manager) reapExpiredSessions(now time.Time) []string {
 	}
 	m.mu.Unlock()
 	for _, id := range expired {
-		m.Remove(id)
+		m.release(id)
 	}
 	return expired
 }
@@ -911,6 +928,7 @@ type Session struct {
 	audioLastPTS float64
 	audioEnd     float64
 	videoSegCap  atomic.Int32
+	sourceStamp  string
 
 	switchMu        sync.Mutex
 	encoderSwitches []int
@@ -1076,6 +1094,7 @@ type trackEnds struct {
 	videoLastPTS float64
 	audioLastPTS float64
 	audioEnd     float64
+	lastPTS      float64
 }
 
 // Demuxes only the tail, because the container lasts as long as its longest track and a subtitle or a shorter track must not stretch the playlists
@@ -1123,6 +1142,7 @@ func parseTrackEnds(out string, videoIndex int, audioIndexes []int) trackEnds {
 		if pts <= 0 {
 			continue
 		}
+		ends.lastPTS = max(ends.lastPTS, pts)
 		if index == videoIndex {
 			ends.videoLastPTS = max(ends.videoLastPTS, pts)
 		} else if slices.Contains(audioIndexes, index) {
@@ -1172,7 +1192,7 @@ func (s *Session) EnsureVideoSegment(ctx context.Context, variantIdx, segIdx int
 		return "", fmt.Errorf("invalid segment index %d", segIdx)
 	}
 	if segIdx >= s.videoSegmentCount() {
-		return "", fmt.Errorf("video segment %d: %w", segIdx, ErrSegmentPastEnd)
+		return "", fmt.Errorf("video segment %d: %w", segIdx, s.pastEndError())
 	}
 	if s.closed.Load() {
 		return "", ErrSessionClosed
@@ -1488,7 +1508,7 @@ func (s *Session) encodeOneShotVideo(ctx context.Context, v Variant, segIdx int,
 		args := plan.segmentArgs(s.InputPath, tmp, start, end, seg, fps, s.manager.ffmpegThreads)
 		err = s.manager.runFFmpeg(ctx, args, plan.guard())
 		// Cancelled context means the caller gave up and an empty tail means no segment, neither is the GPU refusing
-		if err == nil || !plan.hardware || ctx.Err() != nil || errors.Is(err, ffmpegrun.ErrBusy) || inputExhausted(err) {
+		if err == nil || !plan.hardware || ctx.Err() != nil || errors.Is(err, ffmpegrun.ErrBusy) || inputExhausted(err) || storageFull(err) {
 			break
 		}
 		s.noteHWFailure(segIdx, err, args, plan.upload)
@@ -1513,6 +1533,9 @@ func (s *Session) EnsureAudioSegment(ctx context.Context, audioIdx, segIdx int) 
 	}
 	if segIdx >= s.audioSegmentCount() {
 		return "", fmt.Errorf("audio segment %d: %w", segIdx, ErrSegmentPastEnd)
+	}
+	if at, damaged := s.damagedAt(); damaged && s.segmentStart(segIdx) >= at {
+		return "", fmt.Errorf("audio segment %d: %w", segIdx, s.pastEndError())
 	}
 	if s.closed.Load() {
 		return "", ErrSessionClosed
@@ -2038,10 +2061,43 @@ func scanSidecarSubtitles(videoPath string) []SubtitleRendition {
 	return SidecarSubtitlesAmong(videoPath, names)
 }
 
+// The rest of a subtitle's name behind the video's. Alien.mkv takes Alien.en.srt and never Aliens.srt or what Alien Covenant.mkv holds
+func sidecarSuffix(stem, videoBase string, videoBases []string) (string, bool) {
+	rest, ok := strings.CutPrefix(stem, videoBase)
+	if !ok {
+		return "", false
+	}
+	for _, other := range videoBases {
+		if len(other) > len(videoBase) && strings.HasPrefix(stem, other) && strings.HasPrefix(other, videoBase) {
+			if _, closer := sidecarSuffix(stem, other, nil); closer {
+				return "", false
+			}
+		}
+	}
+	if rest == "" {
+		return "", true
+	}
+	first, _ := utf8.DecodeRuneInString(rest)
+	if !unicode.IsLetter(first) && !unicode.IsDigit(first) {
+		return strings.TrimPrefix(rest, "."), true
+	}
+	last, _ := utf8.DecodeLastRuneInString(videoBase)
+	token, _, _ := strings.Cut(rest, ".")
+	_, known := parseLang(token)
+	return rest, known && !unicode.IsLetter(last)
+}
+
 // Takes the directory's names so the scanner can list each directory once for every video in it
 func SidecarSubtitlesAmong(videoPath string, names []string) []SubtitleRendition {
 	dir := filepath.Dir(videoPath)
 	videoBase := strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
+
+	var videoBases []string
+	for _, name := range names {
+		if mediatype.IsVideoFile(name) {
+			videoBases = append(videoBases, strings.TrimSuffix(name, filepath.Ext(name)))
+		}
+	}
 
 	var out []SubtitleRendition
 	for _, name := range names {
@@ -2049,12 +2105,10 @@ func SidecarSubtitlesAmong(videoPath string, names []string) []SubtitleRendition
 		if !mediatype.IsSubtitleFile(name) {
 			continue
 		}
-		stem := strings.TrimSuffix(name, filepath.Ext(name))
-		if !strings.HasPrefix(stem, videoBase) {
+		suffix, ok := sidecarSuffix(strings.TrimSuffix(name, filepath.Ext(name)), videoBase, videoBases)
+		if !ok {
 			continue
 		}
-
-		suffix := strings.TrimPrefix(strings.TrimPrefix(stem, videoBase), ".")
 		lang := "und"
 		forced := false
 		var sdh bool
